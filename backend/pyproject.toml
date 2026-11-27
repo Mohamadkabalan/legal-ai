@@ -6,11 +6,13 @@ license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.14.0",
     "asyncpg>=0.32.0",
     "defusedxml>=0.7.1",
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
+    "openai>=3.60.0",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",

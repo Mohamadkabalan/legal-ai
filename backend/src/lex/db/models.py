@@ -1,11 +1,24 @@
-"""Corpus tables: documents, their units, chunks and ingestion runs (PLAN.md, section 4)."""
+"""Corpus tables (documents, their units, chunks, ingestion runs) and the spend ledger.
+
+See PLAN.md, section 4.
+"""
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import CheckConstraint, Computed, ForeignKey, Index, Text, UniqueConstraint, text
+from sqlalchemy import (
+    CheckConstraint,
+    Computed,
+    ForeignKey,
+    Index,
+    Numeric,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -127,3 +140,38 @@ class IngestionRun(Base):
     finished_at: Mapped[datetime | None]
     stats: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     error: Mapped[str | None]
+
+
+class LlmCall(Base):
+    """The spend ledger: one row per LLM call, reserved before the call is made.
+
+    A ``reserved`` row counts at its worst-case ``reserved_usd`` towards the day's spend;
+    a settled row counts at its ``cost_usd``.
+    """
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        CheckConstraint("status IN ('reserved', 'completed', 'failed')", name="status"),
+        Index("ix_llm_calls_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    request_id: Mapped[str | None]
+    purpose: Mapped[str]
+    """The LLM role: rewrite, generate, judge or dataset."""
+    provider: Mapped[str]
+    model: Mapped[str]
+    """The model requested."""
+    served_model: Mapped[str | None]
+    """The model that answered: a fallback model if the requested one declined."""
+    status: Mapped[str]
+    reserved_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6))
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cache_read_tokens: Mapped[int | None]
+    cache_write_tokens: Mapped[int | None]
+    latency_ms: Mapped[int | None]
+    error: Mapped[str | None]
+    """The error code of a failed call."""
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

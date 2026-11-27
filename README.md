@@ -72,6 +72,24 @@ Two chunk sets are built side by side for the experiments: `structural-v1` (one 
 paragraph, recital or annex point, split at points and sentences when too long) and
 `fixed-500-v1` (fixed-size token windows, the baseline).
 
+## LLM providers
+
+Claude is the default provider; OpenAI works as a second one. Set the key in `.env`
+(`ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with `LEX_LLM_PROVIDER=openai`), then check the
+connection:
+
+```bash
+make up
+make llm-smoke   # one structured and one streamed call; prints tokens, cost and latency
+```
+
+The model, effort, output limit and timeouts of each role (rewrite, generate, judge,
+dataset) and the price of each model are in [config/models.yaml](config/models.yaml). Every
+call goes through one client that enforces the deadlines, restarts a stream that broke
+before any text, can serve repeated calls from a SQLite cache, and can reserve each call's
+worst-case cost against a daily spend cap before making it. See
+[ADR-0004](docs/adr/0004-thin-llm-provider-interface.md).
+
 Architecture decisions are recorded in [docs/adr](docs/adr/).
 
 ## License

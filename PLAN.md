@@ -1,14 +1,15 @@
 # Lex: Implementation Plan
 
-**Status:** Phases 2 and 3 done on 2026-11-27 and awaiting review (not committed). Phase 1 was committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–3 used four defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phase 4 done on 2026-11-27 and awaiting review (not committed). Phases 0–3 are committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–4 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
-| 0. Foundations and tooling | Done locally; awaiting review. Not committed. CI has not run on GitHub yet (no remote): the workflow passed actionlint and its steps were replayed locally |
+| 0. Foundations and tooling | Done; committed. CI has not run on GitHub yet (no remote): the workflow passed actionlint and its steps were replayed locally |
 | 1. Regulation parsing (Formex) | Done; committed |
-| 2. Chunking, embeddings and incremental ingestion | Done locally; awaiting review. Not committed. Measured ingest in section 15 |
-| 3. Guidance documents and corpus freeze | Done locally; awaiting review. Not committed. Corpus frozen (`data/corpus-freeze.json`) |
-| 4–13 | Not started |
+| 2. Chunking, embeddings and incremental ingestion | Done; committed. Measured ingest in section 15 |
+| 3. Guidance documents and corpus freeze | Done; committed. Corpus frozen (`data/corpus-freeze.json`) |
+| 4. LLM provider layer | Done locally; awaiting review. Not committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
+| 5–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
 
@@ -292,11 +293,12 @@ feedback (id uuid pk, message_id uuid unique references messages on delete casca
           rating smallint check (rating in (-1, 1)), comment text check (length(comment) <= 1000), created_at);
 
 -- Spend ledger: hard daily cap via reservations (section 9.6)
-llm_calls (id uuid pk, request_id text, purpose text,      -- rewrite|generate
-           provider text, model text, status text,           -- reserved|completed|failed
+llm_calls (id uuid pk, request_id text, purpose text,      -- rewrite|generate|judge|dataset
+           provider text, model text, served_model text,     -- served_model: a fallback model, if one answered
+           status text,                                      -- reserved|completed|failed
            reserved_usd numeric(10,6), cost_usd numeric(10,6),
            input_tokens int, output_tokens int, cache_read_tokens int, cache_write_tokens int,
-           latency_ms int, created_at timestamptz);           -- index on created_at
+           latency_ms int, error text, created_at timestamptz);  -- index on created_at
 ```
 
 Notes:
@@ -413,7 +415,7 @@ The answer is refused when:
 - **Regeneration rule.** If the final answer has **zero** valid citations and isn't a refusal, the answer is regenerated once with an error note. The client receives `reset` and then the new stream. If the retry also fails, the response becomes a `no_support` refusal. Per-sentence coverage (the fraction of sentences with at least one valid citation) is logged and evaluated.
 - **Structured result.** After the stream, the server assembles `Answer{segments:[{text, citations:[chunk_id]}], refusal, usage}`, persists it, and keeps a snapshot of each cited chunk's text, so old conversations still show what was actually cited.
 - **Provider specifics:**
-  - Anthropic: `messages.stream` with `output_config.effort` from config (rewrite `low`, generation `medium`, judge `high`; all overridable). Thinking display is omitted. The code handles `stop_reason == "refusal"` (mapped to `provider_refusal`) and enables server-side refusal fallbacks (beta header `server-side-fallback-2026-07-01`, `fallbacks: "default"`), logging which model actually served the answer. You can turn this off.
+  - Anthropic: `messages.stream` with `output_config.effort` from config (rewrite `low`, generation `medium`, judge `high`; all overridable). Thinking display is omitted. The code handles `stop_reason == "refusal"` (mapped to `provider_refusal`) and enables server-side refusal fallbacks (beta header `server-side-fallback-2026-07-01`, with `claude-opus-5` named in `fallbacks` so the spend cap can price it; see ADR-0004), logging which model actually served the answer. An empty `fallbacks` list in the models config turns this off.
   - OpenAI: `responses.stream` and `responses.parse`.
   - No `temperature` anywhere, because API 2026-10-21 rejects it.
 - **Conversation memory.** `conversation_id` is created on first use and kept in the browser's localStorage. The last 3 exchanges go to the rewriter, and the history is capped at 10 turns.
@@ -656,7 +658,7 @@ These jobs run on every PR and on main:
 
 ### 9.5 Reliability
 - **Timeouts per stage** (config): rewrite 8 s, each DB query 2 s (`statement_timeout`), rerank 3 s, generation 30 s to first token and 90 s total.
-- **Retries:** SDK exponential backoff with `max_retries = 3`, honouring `retry-after`. A stream that fails before its first token is restarted once.
+- **Retries:** SDK exponential backoff with `max_retries = 3`, honouring `retry-after`. A stream that breaks after it opened but before its first token (an error event mid-stream, a dropped connection, the first-token deadline) is restarted once, within the stage's total deadline; failures before it opened were already retried by the SDK.
 - **Degradation:** covered in sections 6.1–6.3. Spans and logs record every fallback, and the SSE `meta.degraded` field exposes it.
 - **Startup:** migrations run before the app starts, and `/ready` gates traffic.
 
@@ -962,13 +964,13 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 
 1. **Corpus version** (expensive to change: the dataset depends on it). Default: the **current** law, meaning the consolidated AI Act as amended by Reg. 2026/1744 (as of 27 Jul 2026) and the consolidated GDPR, with recitals from the original OJ acts and the **recitals of Reg. 2026/1744** as their own document. The alternative is the original 2024/2016 OJ texts only, which are simpler but outdated on dates and obligations.
 2. **Guidance set** (expensive: dataset). Default, about 5 documents: EDPB Opinion 28/2024 (AI models), EDPB Guidelines 1/2024 (legitimate interest), and the Commission guidelines on prohibited AI practices, on the AI system definition and on GPAI obligations. Do you want other documents, such as EDPB guidelines on consent or on DPIAs, or the GPAI Code of Practice? Phase 3 applied this default.
-3. **Model allocation and eval budget.** Default: `claude-opus-5-5` for rewrite, generation, judges and dataset generation, for an estimated total eval cost of about $110 (section 12). Alternatives: Sonnet 5.5 for the judges and the public demo, and Haiku 5.5 for rewrites (lower latency and cost). Do you approve the budget, and which models should each role use?
+3. **Model allocation and eval budget.** Default: `claude-opus-5-5` for rewrite, generation, judges and dataset generation, for an estimated total eval cost of about $110 (section 12). Alternatives: Sonnet 5.5 for the judges and the public demo, and Haiku 5.5 for rewrites (lower latency and cost). Do you approve the budget, and which models should each role use? Phase 4 applied the model default in `config/models.yaml`, where changing a role is a one-line edit plus a price entry. The budget is still unapproved; Phase 6 (dataset generation) is the first phase that spends it.
 4. **Dataset size and your review time.** Default: 120 items with a 40/80 dev/test split, about 2–3 hours of review plus about 1 hour of labelling 30 judge examples. Do you also want to hand-write around 10 questions to measure the lexical-overlap bias?
 5. **Hosting.** Hetzner Cloud VM with at least 8 GB RAM, plus a domain for TLS. Do you have an account and a domain, or a preferred region?
 6. **Demo limits.** Default: daily cap of $5, 10 queries per minute and 100 per day per IP, and a matching Console workspace limit on a dedicated demo API key.
 7. **GitHub.** Repository name and visibility; CI needs `ANTHROPIC_API_KEY` as a secret. Should the eval gate also run on pushes to main, or only on PRs?
 8. **Licence** for the repo. Default: MIT (Apache-2.0 is the alternative).
-9. **Second provider.** Will you provide an OpenAI key for the smoke test and the optional cross-family judge check? If not, the OpenAI provider is tested with mocks only.
+9. **Second provider.** Will you provide an OpenAI key for the smoke test and the optional cross-family judge check? If not, the OpenAI provider is tested with mocks only, as it is so far.
 10. **Committing source snapshots** to the repo (the EU texts measure 2.15 MB; the guidance PDFs come in Phase 3, with attribution). Default: yes, for reproducibility. Phase 1 applied this default.
 
 ---
@@ -1034,6 +1036,17 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 - **A sentence too long for the model itself** (over 510 tokens with its context prefix) is split between words instead of being truncated by the model. It happened once, for a table flattened into one run of text (prohibited-practices guidelines, para. 9).
 - **Measured ingest of the guidance documents** (2026-11-27, `time docker compose exec -T -e HF_HUB_OFFLINE=1 api lex ingest`, development laptop): 1,342 new chunks embedded in 1,558 s (26 min wall clock), with the model loaded from the volume cache and no network for the Hugging Face hub. After the footnote fix, a re-run re-embedded only the 231 changed chunks (369 s), and the next run embedded 0 in 37 s. Chunks per document, structural / fixed: edpb-opinion-28-2024 147 / 44, edpb-guidelines-1-2024 145 / 50, ec-guidelines-prohibited-practices 490 / 164, ec-guidelines-ai-system-definition 64 / 16, ec-guidelines-gpai-obligations 144 / 44; 3,441 chunks in the whole corpus.
 - **Reuse terms checked** (2026-11-27): Commission content is CC BY 4.0 (legal notice); EDPB content may be reused with acknowledgement and without distortion (copyright page). Attribution and the changes Lex makes are in `NOTICE`.
+
+**Decisions made during Phase 4:**
+- **Models (Q3 default):** Claude Opus 5.5 in every role, with effort `low` for rewrites, `medium` for generation and `high` for judges and dataset generation, as section 6.4 planned. The OpenAI profile uses `gpt-6.2-sol` with the same efforts. `max_tokens` (4,000 / 16,000 / 16,000 / 32,000) includes thinking, which Opus 5.5 always does; these are starting values to be checked against measured usage in Phases 6–9.
+- **Prices** in `config/models.yaml` were taken from platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing on 2026-11-27. Loading the config fails if any configured model has no price.
+- **Named fallback instead of `fallbacks: "default"`:** `claude-opus-5`, so the worst-case reservation knows every model a call can be billed for (ADR-0004).
+- **One `LLMClient`** applies the cache, the ledger, the deadlines and the stream restart for every provider; providers only translate. The plan's "cache decorator" is the cache step of this client.
+- **Worst-case reservations** bound input tokens by UTF-8 bytes plus overheads (no token-counting round trip) and assume every model in the fallback chain runs. Errors carry what is known about their cost: HTTP errors are not billed, a timeout or a broken stream keeps its reservation.
+- **OpenAI requests set `store=False`** (questions may contain personal data), and only final-answer messages count as text: messages a model marks as commentary are dropped.
+- **`LLMSettings`** holds only what the LLM layer needs, so `lex llm-smoke` runs without a database. `LEX_DAILY_SPEND_CAP_USD` arrives in Phase 8 with the API that enforces it; the ledger itself is in place and tested.
+- **SDK versions:** anthropic 2.14.0 and openai 3.60.0 are built on httpx2, not httpx; the adapter tests run the real SDKs against `httpx2.MockTransport`.
+- **`lex llm-smoke` was not run against the real APIs:** there is no API key on the development machine. It makes one structured call (rewrite role) and one streamed call (generate role) and prints tokens, cost and latency; run it with `make llm-smoke`.
 
 **Tracked issues.** Any code TODO must reference one of these IDs.
 

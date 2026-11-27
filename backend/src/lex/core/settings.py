@@ -10,13 +10,32 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lex.core.models_config import ProviderName
+
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["json", "console"]
 
 
-class Settings(BaseSettings):
+class LLMSettings(BaseSettings):
+    """What the LLM layer needs, and nothing else, so ``lex llm-smoke`` runs without a database.
+
+    The API keys use the providers' usual variable names, without the ``LEX_`` prefix.
+    """
+
     model_config = SettingsConfigDict(env_prefix="LEX_", extra="ignore", frozen=True)
 
+    # Relative paths resolve against the working directory: the repo root locally, /app in
+    # the container.
+    models_config: Path = Path("config/models.yaml")
+
+    llm_provider: ProviderName = "anthropic"
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    llm_max_retries: int = Field(default=3, ge=0, le=10)
+    """SDK retries with exponential backoff on connection errors, 408, 409, 429 and 5xx."""
+
+
+class Settings(LLMSettings):
     environment: Literal["dev", "test", "prod"] = "dev"
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
@@ -28,9 +47,6 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
 
-    # Relative paths resolve against the working directory: the repo root locally, /app in
-    # the container.
-    models_config: Path = Path("config/models.yaml")
     embedding_model: str = "bge-base-en-v1.5"
     """A key under ``embeddings`` in the models config."""
     model_cache_dir: Path = Path(".cache/models")

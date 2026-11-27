@@ -7,7 +7,9 @@ from typer.testing import CliRunner
 
 from lex import cli
 from lex.ingest.fetch import new_http_client
+from lex.llm.fake import FakeLLM
 from tests.unit.ingest.samples import ACT_XML, zip_of
+from tests.unit.llm.mock_http import MODELS_CONFIG
 
 runner = CliRunner()
 
@@ -121,3 +123,31 @@ def test_freeze_writes_the_corpus_hash(data_dir: Path, tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert result.stdout.startswith("corpus sha256 ")
     assert (tmp_path / "data" / "corpus-freeze.json").exists()
+
+
+def test_llm_smoke_prints_tokens_cost_and_latency(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeLLM(['{"word": "pong"}', "1, 2, 3, 4, 5"])
+    monkeypatch.setattr(cli, "build_provider", lambda settings, config: fake)
+    monkeypatch.setenv("LEX_MODELS_CONFIG", str(MODELS_CONFIG))
+
+    result = runner.invoke(cli.app, ["llm-smoke"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert lines[0] == "provider fake"
+    assert lines[2].split()[:3] == ["structured", "rewrite", "fake-model"]
+    assert lines[2].endswith('{"word":"pong"}')
+    assert lines[3].split()[:3] == ["stream", "generate", "fake-model"]
+    assert lines[3].endswith("1, 2, 3, 4, 5")
+    assert lines[4].startswith("total cost $0.0000")
+    assert [request.role for request in fake.requests] == ["rewrite", "generate"]
+
+
+def test_llm_smoke_without_a_key_says_what_to_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("LEX_MODELS_CONFIG", str(MODELS_CONFIG))
+
+    result = runner.invoke(cli.app, ["llm-smoke", "--provider", "anthropic"])
+
+    assert result.exit_code == 1
+    assert "error: ANTHROPIC_API_KEY is not set; see .env.example" in result.stderr

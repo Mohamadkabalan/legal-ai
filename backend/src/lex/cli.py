@@ -1,7 +1,8 @@
-"""The ``lex`` command line: corpus tools that need no database."""
+"""The ``lex`` command line: corpus tools, and a check of the LLM connection."""
 
 import asyncio
 import random
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,10 +12,11 @@ from typing import Annotated
 
 import typer
 import yaml
+from pydantic import BaseModel
 
 from lex.core.logging import configure_logging
-from lex.core.models_config import load_models_config
-from lex.core.settings import CliSettings, Settings
+from lex.core.models_config import ProviderName, load_models_config
+from lex.core.settings import CliSettings, LLMSettings, Settings
 from lex.db.engine import create_engine
 from lex.embeddings.base import Embedder
 from lex.embeddings.local import LocalEmbedder, ModelFileError
@@ -26,6 +28,10 @@ from lex.ingest.pipeline import IngestBusyError, IngestReport
 from lex.ingest.pipeline import ingest as run_ingest
 from lex.ingest.snapshots import SnapshotError, load_snapshot
 from lex.ingest.sources import Source, load_sources, parse_source, select_sources
+from lex.llm.client import LLMClient
+from lex.llm.errors import LLMError
+from lex.llm.factory import build_provider
+from lex.llm.types import Completion, Done, LLMRequest, Message, TextDelta
 
 app = typer.Typer(help="Lex corpus tools.", no_args_is_help=True, add_completion=False)
 
@@ -205,6 +211,82 @@ def freeze(ctx: typer.Context) -> None:
     typer.echo(f"corpus sha256 {result.sha256} ({len(result.snapshots)} snapshots)")
 
 
+class _Pong(BaseModel):
+    word: str
+
+
+_SMOKE_SYSTEM = "You check that an API connection works. Answer briefly."
+
+
+@app.command("llm-smoke")
+def llm_smoke(
+    provider: Annotated[
+        ProviderName | None, typer.Option(help="Provider to check (default: LEX_LLM_PROVIDER).")
+    ] = None,
+) -> None:
+    """Make one structured and one streamed call with the configured models.
+
+    Prints tokens, cost and latency. Real calls are billed; this costs about a cent.
+    """
+    with _user_errors():
+        settings = LLMSettings() if provider is None else LLMSettings(llm_provider=provider)
+        config = load_models_config(settings.models_config).llm
+        llm = LLMClient(build_provider(settings, config))
+        calls = asyncio.run(_smoke(llm))
+    typer.echo(f"provider {llm.provider.name}")
+    typer.echo(
+        f"{'call':10} {'role':9} {'served by':18} {'input':>6} {'output':>6} "
+        f"{'cost USD':>9} {'latency':>8} {'1st token':>9}  answer"
+    )
+    for call, role, completion, first_token in calls:
+        usage = completion.usage
+        first = f"{first_token:.1f} s" if first_token is not None else "-"
+        answer = " ".join(completion.text.split())[:40]
+        typer.echo(
+            f"{call:10} {role:9} {completion.model:18} {usage.input_tokens:6} "
+            f"{usage.output_tokens:6} {completion.cost_usd:9.6f} "
+            f"{completion.latency_ms / 1000:6.1f} s {first:>9}  {answer}"
+        )
+    total = sum(completion.cost_usd for _, _, completion, _ in calls)
+    typer.echo(f"total cost ${total:.6f}")
+
+
+async def _smoke(llm: LLMClient) -> list[tuple[str, str, Completion, float | None]]:
+    try:
+        pong = await llm.structured(
+            LLMRequest(
+                role="rewrite",
+                system=_SMOKE_SYSTEM,
+                messages=(Message(role="user", content='Reply with the word "pong".'),),
+                prompt_version="smoke-1",
+            ),
+            _Pong,
+        )
+        started = time.monotonic()
+        first_token: float | None = None
+        streamed: Completion | None = None
+        async for event in llm.stream(
+            LLMRequest(
+                role="generate",
+                system=_SMOKE_SYSTEM,
+                messages=(Message(role="user", content="Count from 1 to 5, separated by commas."),),
+                prompt_version="smoke-1",
+            )
+        ):
+            if isinstance(event, TextDelta) and first_token is None:
+                first_token = time.monotonic() - started
+            elif isinstance(event, Done):
+                streamed = event.completion
+    finally:
+        await llm.aclose()
+    if streamed is None:  # the client always ends a stream with Done or an error
+        raise AssertionError("stream ended without a completion")
+    return [
+        ("structured", "rewrite", pong.completion, None),
+        ("stream", "generate", streamed, first_token),
+    ]
+
+
 def _summary(source: Source, doc: ParsedDocument) -> str:
     counts = Counter(unit.kind for unit in doc.units)
     lines = [
@@ -227,6 +309,7 @@ def _user_errors() -> Iterator[None]:
         SnapshotError,
         IngestBusyError,
         ModelFileError,
+        LLMError,
         ValueError,
         KeyError,
         OSError,
