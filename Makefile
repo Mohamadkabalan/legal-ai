@@ -5,10 +5,10 @@ BACKEND := backend
 # Local commands read the repo-root .env (see .env.example).
 UV_ENV := uv run --env-file ../.env
 
-.PHONY: help up down logs dev migrate fetch ingest llm-smoke test lint fmt
+.PHONY: help up down logs dev migrate fetch ingest llm-smoke search-bench test lint fmt
 
 help: ## List targets
-	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
 
 .env:
 	@echo "Missing .env. Create it with: cp .env.example .env" >&2; exit 1
@@ -38,6 +38,9 @@ ingest: ## Load the snapshots into the running stack and embed them (first run d
 
 llm-smoke: ## Make two small, billed LLM calls with the key in .env (about a cent)
 	docker compose exec -T api lex llm-smoke
+
+search-bench: ## Time each retrieval stage over the sample questions (ARGS=--no-rewrite: no LLM)
+	docker compose exec -T api lex search-bench evals/datasets/latency-queries.txt $(ARGS)
 
 test: ## Run unit and integration tests (integration tests need Docker)
 	cd $(BACKEND) && uv run pytest

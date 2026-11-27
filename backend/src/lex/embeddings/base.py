@@ -1,4 +1,4 @@
-"""What ingestion needs from an embedding model: its tokenizer and document embeddings.
+"""What Lex needs from an embedding model: its tokenizer, and document and query embeddings.
 
 Embedding is CPU-bound and synchronous; async callers run it in a worker thread.
 """
@@ -33,3 +33,7 @@ class Embedder(Protocol):
     def tokenizer(self) -> Tokenizer: ...
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+    def embed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed search queries, which some models prefix with an instruction."""
+        ...

@@ -19,8 +19,8 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 ProviderName = Literal["anthropic", "openai"]
 
 
-class EmbeddingModelSpec(BaseModel):
-    """A local ONNX embedding model, pinned to one commit of its Hugging Face repository."""
+class PinnedModel(BaseModel):
+    """A local ONNX model, pinned to one commit of its Hugging Face repository."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -29,10 +29,19 @@ class EmbeddingModelSpec(BaseModel):
     model_file: str
     model_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     fastembed_model: str
-    """The name fastembed knows the model by; it selects pooling and normalisation."""
-    dimensions: int
+    """The name fastembed knows the model by; it selects pooling and post-processing."""
     max_input_tokens: int
     """The model's input limit, including special tokens such as [CLS] and [SEP]."""
+
+
+class EmbeddingModelSpec(PinnedModel):
+    dimensions: int
+    query_instruction: str = ""
+    """Put before a search query (not before documents), as the model card recommends."""
+
+
+class RerankerModelSpec(PinnedModel):
+    """A cross-encoder: it scores a (query, passage) pair, truncated to ``max_input_tokens``."""
 
 
 class ModelPrice(BaseModel):
@@ -101,14 +110,22 @@ class ModelsConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     embeddings: dict[str, EmbeddingModelSpec]
+    rerankers: dict[str, RerankerModelSpec]
     llm: LLMConfig
 
     def embedding(self, name: str) -> EmbeddingModelSpec:
-        try:
-            return self.embeddings[name]
-        except KeyError:
-            known = ", ".join(sorted(self.embeddings))
-            raise KeyError(f"unknown embedding model {name!r}; known: {known}") from None
+        return _lookup(self.embeddings, name, "embedding model")
+
+    def reranker(self, name: str) -> RerankerModelSpec:
+        return _lookup(self.rerankers, name, "reranker")
+
+
+def _lookup[T](models: dict[str, T], name: str, what: str) -> T:
+    try:
+        return models[name]
+    except KeyError:
+        known = ", ".join(sorted(models))
+        raise KeyError(f"unknown {what} {name!r}; known: {known}") from None
 
 
 def load_models_config(path: Path) -> ModelsConfig:

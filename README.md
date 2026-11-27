@@ -90,6 +90,32 @@ before any text, can serve repeated calls from a SQLite cache, and can reserve e
 worst-case cost against a daily spend cap before making it. See
 [ADR-0004](docs/adr/0004-thin-llm-provider-interface.md).
 
+## Retrieval
+
+Each question goes through query understanding (an LLM rewrite into a standalone question
+and up to three search queries, glossary expansion, explicit references such as
+"Art. 6(1)(f) GDPR"), then vector search (pgvector) and BM25 keyword search (computed from
+Postgres full-text lexemes) per search query, reciprocal rank fusion, and a local
+cross-encoder reranker. Chunks of explicit references come first. When a stage fails or
+times out, the others carry on and the result says which stage was skipped. See
+[ADR-0005](docs/adr/0005-single-postgres-for-retrieval.md).
+
+To see what retrieval finds for a question, and how each stage ranked it:
+
+```bash
+make up && make ingest
+docker compose exec api lex search "Which exceptions limit the right to erasure?"
+docker compose exec api lex search --no-rewrite --regulation gdpr "When is a DPIA required?"
+```
+
+`--no-rewrite` skips the LLM call (no key needed). The first search downloads the
+reranker (1.1 GB) into the models volume. To time each stage over the sample questions in
+[evals/datasets/latency-queries.txt](evals/datasets/latency-queries.txt):
+
+```bash
+make search-bench ARGS=--no-rewrite
+```
+
 Architecture decisions are recorded in [docs/adr](docs/adr/).
 
 ## License

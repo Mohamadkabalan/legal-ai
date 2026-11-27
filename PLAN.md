@@ -1,6 +1,6 @@
 # Lex: Implementation Plan
 
-**Status:** Phase 4 done on 2026-11-27 and awaiting review (not committed). Phases 0–3 are committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–4 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phase 5 done on 2026-11-27 and awaiting review (not committed). Phases 0–4 are committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
@@ -8,8 +8,9 @@
 | 1. Regulation parsing (Formex) | Done; committed |
 | 2. Chunking, embeddings and incremental ingestion | Done; committed. Measured ingest in section 15 |
 | 3. Guidance documents and corpus freeze | Done; committed. Corpus frozen (`data/corpus-freeze.json`) |
-| 4. LLM provider layer | Done locally; awaiting review. Not committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
-| 5–13 | Not started |
+| 4. LLM provider layer | Done; committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
+| 5. Hybrid retrieval and reranking | Done locally; awaiting review. Not committed. Measured latency in section 15; the LLM rewrite was not measured (no key) |
+| 6–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
 
@@ -27,7 +28,7 @@ The brief allowed changes "with strong reasons". These are the ones I propose:
 | 2 | "The official texts" | Use the **consolidated** AI Act and GDPR for articles and annexes, and take **recitals from the original Official Journal (OJ) acts** | The AI Act was amended by **Regulation (EU) 2026/1744** (Digital Omnibus on AI, OJ 24.7.2026; verified via Cellar). Cellar has the consolidated version `02024R1689-20260727`. Consolidated texts **contain no recitals** (verified: no `CONSID` elements), so recitals have to come from the OJ act. See open question Q1. |
 | 3 | Golden set of at least 100 items | **120 items, split into 40 dev and 80 test** | Thresholds (the refusal gate) and prompts are tuned on dev only. Headline numbers come from test, so they aren't inflated by tuning. |
 | 4 | Retries with exponential backoff | Use the **official SDKs' built-in backoff** (both honour `retry-after`), plus one restart of a stream that fails before its first token, plus an overall deadline per stage | A second hand-written retry layer would duplicate the SDK logic and get it subtly wrong. Retry behaviour is still covered by tests (mock transport: 529, then 200). |
-| 5 | tsvector "BM25-style" keyword search | Keep tsvector as you asked, and state plainly that `ts_rank_cd` **is not BM25** (it has no IDF and no length saturation) | RRF uses only rank order, so this matters less. True BM25 (ParadeDB `pg_search`) is tracked as an experiment in PLAN-3. |
+| 5 | tsvector "BM25-style" keyword search | Keep tsvector as you asked, and **score its lexemes with BM25** in SQL (from a materialized term view), not with `ts_rank_cd`. *Changed in Phase 5*: this plan first proposed `ts_rank_cd` and stating that it is not BM25 | Measured on the corpus in Phase 5: requiring every lexeme (`websearch_to_tsquery`) matched 0 chunks for a question in plain words, and `ts_rank_cd`, which has no IDF, let frequent words push Art. 17 GDPR out of the top 5 for "right to erasure exceptions"; BM25 put it first (ADR-0005). ParadeDB `pg_search` stays an experiment (PLAN-3). |
 
 Everything else follows the brief.
 
@@ -90,7 +91,7 @@ flowchart LR
   subgraph QRY["Query path: FastAPI"]
     QIN["POST /query"] --> QU["query understanding<br/>glossary, ref resolver, LLM rewrite"]
     QU --> VEC["vector search<br/>HNSW cosine"]
-    QU --> KEY["keyword search<br/>tsvector"]
+    QU --> KEY["keyword search<br/>BM25 over tsvector"]
     QU --> REF["explicit refs<br/>e.g. Art. 6(2)"]
     VEC --> RRF["reciprocal rank fusion"]
     KEY --> RRF
@@ -141,7 +142,7 @@ sequenceDiagram
     par vector
       API->>DB: top-50 by cosine (per sub-query)
     and keyword
-      API->>DB: top-50 by ts_rank_cd (per sub-query)
+      API->>DB: top-50 by BM25 (per sub-query)
     and explicit references
       API->>DB: resolve "Art. 6(2)", "Recital 47", "Annex III"
     end
@@ -181,7 +182,7 @@ sequenceDiagram
 | API | FastAPI 0.165 with native `fastapi.sse.EventSourceResponse` | Async, built on Pydantic v2, SSE built in (keep-alive pings, `X-Accel-Buffering: no`) | sse-starlette (no longer needed), Litestar (smaller ecosystem) |
 | Config | pydantic-settings, env-only secrets, `.env.example` | Typed config, fails fast at startup | dynaconf (untyped) |
 | DB | PostgreSQL 18 + pgvector 0.8.7 | One transactional store for relational data, vectors and full-text search. HNSW with iterative scans keeps filtered vector queries correct | Qdrant or Weaviate (a second store to keep in sync). PG 19 (released weeks ago) |
-| Keyword search | Postgres full-text search: `english` config, `websearch_to_tsquery`, `ts_rank_cd`, GIN index on a generated `tsvector` | Built in, no extra service. RRF consumes only ranks | ParadeDB `pg_search` (real BM25, but a custom image), tracked as PLAN-3. Elasticsearch (heavy) |
+| Keyword search | Postgres full-text parsing (`english` config) into a generated `tsvector`; **BM25** (k1 = 1.2, b = 0.75) computed in SQL from a materialized view of term frequencies, refreshed by each ingest; any query lexeme matches | Built in, no extra service, real IDF. Measured against `ts_rank_cd` in Phase 5 (ADR-0005) | `ts_rank_cd` (no IDF; frequent words dominate), ParadeDB `pg_search` (a custom image), tracked as PLAN-3. Elasticsearch (heavy) |
 | DB access | SQLAlchemy 2.1 async + asyncpg + Alembic. Retrieval queries in hand-written SQL | ORM for CRUD and migrations; explicit SQL where performance and readability matter | Raw asyncpg (no migration tooling), SQLModel (adds little over SQLAlchemy) |
 | Legal source parsing | Standard-library ElementTree, through defusedxml (no DTDs or entities), over Formex 4 XML | The hierarchy is explicit in the markup; fully typed with no native dependency | lxml (not needed for this size; needs stubs for mypy), EUR-Lex HTML (bot-blocked, class heuristics), PDF (layout parsing) |
 | Guidance PDFs | pypdfium2 (PDFium; Apache-2.0/BSD) | Character coordinates, sizes and weights for layout rules; about 6 times faster than pdfplumber here (the 134-page document: 11 s against 69 s, measured 2026-11-27) | pdfplumber (pure-Python pdfminer, too slow to re-parse on every ingest), PyMuPDF (AGPL), docling or unstructured (pull in torch, heavy) |
@@ -216,6 +217,7 @@ documents (
   title          text not null,
   short_title    text not null,               -- 'AI Act'
   kind           text not null check (kind in ('regulation','recitals','guidance')),
+  regulation     text check (regulation in ('ai-act','gdpr')),   -- for filters; set by ingest (Phase 5)
   source_format  text not null,               -- 'formex' | 'pdf'
   celex          text,                        -- '02024R1689-20260727'
   source_url     text not null,               -- machine source (Cellar / PDF URL)
@@ -270,7 +272,11 @@ chunks (
   created_at      timestamptz not null,
   updated_at      timestamptz not null
 );
--- hnsw (embedding vector_cosine_ops); gin (tsv); btree (chunk_set, document_id); btree (chunk_set, article_no)
+-- hnsw (embedding vector_cosine_ops); gin (tsv); gin (refs); btree (chunk_set, document_id); btree (chunk_set, article_no)
+
+-- Keyword search (BM25), materialized views refreshed CONCURRENTLY at the end of each ingest run (Phase 5):
+-- keyword_terms (chunk_set, chunk_id, document_id, unit_kind, article_no, lexeme, tf, length): one row per chunk and lexeme of tsv
+-- keyword_stats (chunk_set, chunks, avg_length): the size and average chunk length of each chunk set
 
 ingestion_runs (id uuid pk, trigger text, chunk_sets text[], status text, started_at, finished_at,
                 stats jsonb,               -- per doc: units, chunks added/updated/unchanged/deleted, embed seconds
@@ -368,27 +374,27 @@ Embedding is CPU-bound, so it runs in a worker thread (`asyncio.to_thread`) and 
 
 ### 6.1 Query understanding
 
-1. **Deterministic glossary expansion** (`retrieval/glossary.yaml`, about 40 terms): DPIA, DPO, FRIA, GPAI, GPAI-SR, SA, EDPB, AI Office, QMS, notified body, SCCs, BCRs, DSAR, ADM, and so on. Expansions are appended to the keyword query without replacing anything. It's testable and costs nothing.
-2. **Explicit reference resolver** (regex): "Art. 5(1)(a)", "Article 22 GDPR", "Recital 47", "Annex III", and regulation names or numbers ("2016/679"). Matched units are fetched directly and injected ahead of the fused list.
+1. **Deterministic glossary expansion** (`retrieval/glossary.yaml`, 36 entries): acronyms (DPIA, DPO, FRIA, GPAI, SA, EDPB, QMS, SCCs, BCRs, DSAR, ADM, …) and everyday words ("delete" → erasure, "deepfake" → deep fake, "chatbot"), plus British forms of American spellings ("minimization" → minimisation), because the corpus is British-spelled and stems differ. Expansions are appended to the keyword query without replacing anything; vector search and the reranker see the question as asked. It's testable and costs nothing.
+2. **Explicit reference resolver** (regex): "Art. 5(1)(a)", "Article 22 GDPR", "GDPR Article 9(2)(a)", "Articles 13 to 15", "Recital 47", "Annex III, point 4", and regulation names or numbers ("2016/679"). Each reference becomes a chain of citation labels, most specific first ("Art. 6(1)(f) GDPR", then "Art. 6(1) GDPR", "Art. 6 GDPR"), resolved against `source_units.citation_label`. A reference without a regulation takes the one the question names, if exactly one; otherwise every regulation that has it. References come from both the question and the standalone question. Their chunks form a ranked list of their own, and up to 3 are pinned ahead of the context.
 3. **LLM rewrite**, one structured-output call returning:
    - `standalone_question`, resolved against the conversation history
    - `sub_queries` (at most 3, for multi-part questions)
    - `in_scope` with a reason; out-of-scope questions are refused before any retrieval or generation spend
    - `regulation_hint`, used only when the question restricts itself explicitly
 
-   If the rewrite fails or times out (8 s), the pipeline continues with the original question plus the glossary expansion and logs `degraded=rewrite`.
+   If the rewrite fails or times out (8 s), the pipeline continues with the original question plus the glossary expansion and logs `degraded=rewrite`. An exhausted spend budget is not degraded around; it propagates as `budget_exhausted`.
 
 ### 6.2 Hybrid retrieval
 
 - For each sub-query, two searches run concurrently:
   - **vector**: top 50, cosine, HNSW with `ef_search=100` and `hnsw.iterative_scan = relaxed_order`, so metadata filters don't starve the results
-  - **keyword**: top 50, `websearch_to_tsquery('english', …)`, ranked by `ts_rank_cd`
-- Both apply the same filters: `chunk_set`, regulations, an article range on `article_no`, and unit kinds.
-- **RRF**: `score(c) = Σ_lists 1/(k + rank_list(c))` with k = 60, computed in Python for clarity and testability. Explicit references are pinned first.
-- **Rerank:** the top 30 fused candidates per sub-query are scored with the cross-encoder against that sub-query, using the sigmoid of the logit. Results are then interleaved round-robin across sub-queries, so every part of a multi-part question keeps coverage. The final context is 8 chunks by default (config).
+  - **keyword**: top 50 by BM25 over the `english` lexemes of the query (any lexeme matches; IDF per chunk set), from the `keyword_terms` view
+- Both apply the same filters: `chunk_set`, regulations (`documents.regulation`: EDPB guidance belongs to the GDPR, Commission guidance to the AI Act), an article range on `article_no`, and unit kinds. Explicit references obey them too. The rewrite's `regulation_hint` becomes the regulation filter unless the caller set one.
+- **RRF**: `score(c) = Σ_lists 1/(k + rank_list(c))` with k = 60, computed in Python for clarity and testability, over the vector list, the keyword list and the explicit-reference list (the chunks covering each reference, closest to the query first, round robin across references). Equal scores go to the better best rank. Up to 3 chunks of explicit references are pinned first.
+- **Rerank:** the top 30 fused candidates per sub-query (pinned chunks included) are scored with the cross-encoder against that sub-query, using the sigmoid of the logit, in a single worker thread: a batch that timed out keeps running, so later batches queue behind it rather than compete with it, and a queued batch whose request already timed out is dropped. Results are then interleaved round-robin across sub-queries, so every part of a multi-part question keeps coverage. The final context is 8 chunks by default (config).
 - **Degradation:**
   - Reranker error or timeout (3 s): use the fused order, emit `degraded=["rerank"]` in the SSE meta and the span, and log a warning.
-  - One search arm fails: use the other one.
+  - One search arm fails (an error or its 2 s `statement_timeout`; a failing embedder fails the vector arm): use the other one. Explicit references failing leaves both searches. If every vector and keyword search fails, retrieval raises an error.
   - Every degradation path has a test.
 
 ### 6.3 Confidence gate and grounded refusal
@@ -716,7 +722,7 @@ These jobs run on every PR and on main:
 │   │   ├── db/          # models, session, repositories
 │   │   ├── ingest/      # fetch, sources, parsers/{formex,pdf}, chunking/{sentences,structural,fixed}, pipeline
 │   │   ├── embeddings/  # Embedder protocol, fastembed impl, fake
-│   │   ├── retrieval/   # glossary, refs, rewrite, vector, keyword, fusion, rerank, gate, retriever
+│   │   ├── retrieval/   # config, glossary, refs, rewrite, query, store, fusion, rerank, retriever, report (gate: Phase 7)
 │   │   ├── llm/         # LLMProvider protocol, anthropic, openai, pricing, spend ledger, cache, fake
 │   │   ├── generation/  # prompts, citation stream parser, answer pipeline, memory
 │   │   ├── api/         # app factory, routes, sse, rate limiting, middleware
@@ -1048,13 +1054,24 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 - **SDK versions:** anthropic 2.14.0 and openai 3.60.0 are built on httpx2, not httpx; the adapter tests run the real SDKs against `httpx2.MockTransport`.
 - **`lex llm-smoke` was not run against the real APIs:** there is no API key on the development machine. It makes one structured call (rewrite role) and one streamed call (generate role) and prints tokens, cost and latency; run it with `make llm-smoke`.
 
+**Decisions made during Phase 5:**
+- **Keyword search is BM25, not `ts_rank_cd`** (section 0, change 5; ADR-0005). The lexemes still come from Postgres full-text parsing; BM25 is computed in SQL from the materialized views `keyword_terms` and `keyword_stats` (migration 0005), which every ingest run refreshes `CONCURRENTLY`. Any query lexeme matches.
+- **`documents.regulation`** (`ai-act` or `gdpr`, from a new `regulation` field in `sources.yaml`) backs the regulation filter. EDPB guidance belongs to the GDPR, Commission guidance to the AI Act. The column is nullable: documents ingested before migration 0005 get it at the next `make ingest`. Because `sources.yaml` changed, the corpus was re-frozen (`lex freeze`); every snapshot hash is unchanged, only the hash of `sources.yaml` differs, and no dataset existed yet.
+- **Explicit references resolve by citation label**, the form the parsers already give every unit, with fallback to the enclosing unit. Citation labels are unique across all 4,027 units (checked with SQL on the ingested corpus). A GIN index on `chunks.refs` finds the chunks covering a unit.
+- **The BGE query instruction** ("Represent this sentence for searching relevant passages: ", from the model card) is put before queries, not documents; fastembed does not add it. It is configured in `config/models.yaml`; no chunk is re-embedded.
+- **Rerankers are pinned like the embedding model**: `bge-reranker-base` (default) and `ms-marco-minilm-l-12-v2` in `config/models.yaml`, chosen with `LEX_RERANKER_MODEL`. The download-and-verify code moved to `lex/core/model_files.py`, shared by both.
+- **Reranking runs in one worker thread**, so a batch that timed out does not compete with the next one for the CPU.
+- **The glossary expands keyword queries only**, and adds British forms of American spellings.
+- **`lex search`** shows the plan, the stage timings and how each stage ranked the results; **`lex search-bench`** (`make search-bench`) times each stage over a file of questions. The 50 sample questions in `evals/datasets/latency-queries.txt` were written by hand for this measurement and are not part of the golden dataset.
+- **The integration test uses the committed GDPR and AI Act snapshots** (articles and recitals) with the fake embedder and a word-overlap reranker, as the fixture corpus: 11 known questions retrieve their expected unit in the top 8, and the filters, the reference resolver and BM25 are checked against Postgres.
+
 **Tracked issues.** Any code TODO must reference one of these IDs.
 
 | ID | Item |
 |---|---|
 | PLAN-1 | Quote-level highlighting: highlight the exact supporting sentence inside a chunk |
 | PLAN-2 | Experiment with the Anthropic native Citations API against our own markers |
-| PLAN-3 | Real BM25 (ParadeDB `pg_search`) against `ts_rank_cd` |
+| PLAN-3 | ParadeDB `pg_search` (Tantivy BM25) against the BM25 Lex computes from tsvector (Phase 5) |
 | PLAN-4 | Hosted rerankers and embeddings (Cohere, Voyage `voyage-law-2`) behind the existing interfaces |
 | PLAN-5 | Multilingual corpus (DE and FR versions from Cellar) |
 | PLAN-6 | Prompt caching once the system prompt reaches the minimum cacheable length |

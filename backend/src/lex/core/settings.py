@@ -49,6 +49,8 @@ class Settings(LLMSettings):
 
     embedding_model: str = "bge-base-en-v1.5"
     """A key under ``embeddings`` in the models config."""
+    reranker_model: str = "bge-reranker-base"
+    """A key under ``rerankers`` in the models config."""
     model_cache_dir: Path = Path(".cache/models")
 
     @field_validator("database_url")

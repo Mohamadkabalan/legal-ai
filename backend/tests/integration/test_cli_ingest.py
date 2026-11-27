@@ -12,8 +12,9 @@ from tests.integration.test_ingest import act, store
 pytestmark = pytest.mark.integration
 
 SOURCES = """sources:
-  - {slug: reg, kind: regulation, format: formex, celex: '32024R0001', title: A regulation,
-     short_title: Reg, version_date: 2024-01-01, official_url: 'https://eur-lex.europa.eu/x'}
+  - {slug: reg, kind: regulation, regulation: gdpr, format: formex, celex: '32024R0001',
+     title: A regulation, short_title: Reg, version_date: 2024-01-01,
+     official_url: 'https://eur-lex.europa.eu/x'}
 """
 
 

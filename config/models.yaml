@@ -12,6 +12,28 @@ embeddings:
     fastembed_model: BAAI/bge-base-en-v1.5
     dimensions: 768
     max_input_tokens: 512
+    # The model card's instruction for short retrieval queries; documents get none.
+    query_instruction: "Represent this sentence for searching relevant passages: "
+
+# Cross-encoders that rerank retrieved chunks (LEX_RERANKER_MODEL picks one), pinned in
+# the same way. Verified on 2026-11-27.
+rerankers:
+  # BAAI/bge-reranker-base (MIT licence), 1.1 GB: the default.
+  bge-reranker-base:
+    repo: BAAI/bge-reranker-base
+    revision: 2cfc18c9415c912f9d8155881c133215df768a70
+    model_file: onnx/model.onnx
+    model_sha256: 15b9a8c3da82eddf263df571281166e00e9308fe19d077084b642ebfcaf06d2b
+    fastembed_model: BAAI/bge-reranker-base
+    max_input_tokens: 512
+  # ONNX build of cross-encoder/ms-marco-MiniLM-L-12-v2 (Apache-2.0), 134 MB: the fast fallback.
+  ms-marco-minilm-l-12-v2:
+    repo: Xenova/ms-marco-MiniLM-L-12-v2
+    revision: 42a4a787e30451cf9dbd09080c2a5b8dde332c1e
+    model_file: onnx/model.onnx
+    model_sha256: 3a6d50ce60de831c8c68197df674eeb878d4ff34bb1aca5d1f3cb346c9075dba
+    fastembed_model: Xenova/ms-marco-MiniLM-L-12-v2
+    max_input_tokens: 512
 
 llm:
   # USD per million tokens, from the providers' pricing pages on 2026-11-27

@@ -5,6 +5,8 @@ takes seconds. Only chunks whose content hash (model, context prefix and text) i
 changed are embedded, which is the slow part, so a second run embeds nothing. Each
 document is written in one transaction, and rows that did not change are not rewritten.
 
+After the documents, the term tables of keyword search are rebuilt from the chunks.
+
 A Postgres advisory lock allows one run at a time. A run still marked ``running`` when
 the next one starts was interrupted, and is marked ``abandoned``.
 """
@@ -136,6 +138,7 @@ async def ingest(
                     )
                 if prune:
                     report.deleted_documents = await _prune(engine, [s.slug for s in sources])
+                await _refresh_keyword_terms(engine)
             except BaseException as error:
                 await _finish_run(engine, report, "failed", error=repr(error))
                 raise
@@ -274,6 +277,7 @@ async def _upsert_document(
         "title": source.title,
         "short_title": source.short_title,
         "kind": source.kind,
+        "regulation": source.regulation,
         "source_format": source.format,
         "celex": source.celex,
         "source_url": source.source_url,
@@ -397,6 +401,16 @@ async def _sync_chunks(
         await conn.execute(delete(Chunk).where(Chunk.key.in_(gone)))
     stats.deleted = len(gone)
     return stats
+
+
+async def _refresh_keyword_terms(engine: AsyncEngine) -> None:
+    """Rebuild the term tables of keyword search (migration 0005) from the chunks.
+
+    CONCURRENTLY keeps them readable meanwhile; this takes a few seconds for the corpus.
+    """
+    async with engine.begin() as conn:
+        await conn.execute(text("REFRESH MATERIALIZED VIEW CONCURRENTLY keyword_terms"))
+        await conn.execute(text("REFRESH MATERIALIZED VIEW CONCURRENTLY keyword_stats"))
 
 
 async def _prune(engine: AsyncEngine, slugs: list[str]) -> list[str]:

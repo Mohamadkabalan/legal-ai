@@ -1,0 +1,54 @@
+# Questions for measuring retrieval latency (`lex search-bench`), one per line.
+# Written by hand for Phase 5 to resemble real questions: both regulations, the guidance,
+# plain wording and explicit references. They are not part of the golden dataset and
+# have no expected answers; only the time each search takes is measured.
+A customer wants us to delete all the data we hold on them. Do we have to?
+When do we need to carry out a DPIA?
+Can we rely on legitimate interest to send marketing emails?
+How quickly must we report a personal data breach?
+Do we need to appoint a data protection officer?
+What information must a privacy notice contain?
+Is consent required to process health data of employees?
+Can we transfer personal data to a US cloud provider?
+What does Art. 6(1)(f) GDPR say?
+Explain Article 22 GDPR on automated decisions
+What are the fines for breaching the GDPR?
+How long can we keep CVs of rejected job applicants?
+Does the GDPR apply to a company outside the EU that sells to EU customers?
+What is the difference between a controller and a processor?
+What must a contract with a processor include?
+Can a data subject object to profiling for direct marketing?
+What does Recital 47 GDPR say about legitimate interests?
+Do we have to tell people when we use their data to train an AI model?
+Can personal data be processed to develop an AI model under legitimate interest?
+When is an AI model considered anonymous according to the EDPB?
+What are the consequences of unlawfully processed training data for the deployed model?
+Which AI practices are prohibited under the AI Act?
+Is emotion recognition at work allowed?
+Can police use real-time facial recognition in public spaces?
+Is social scoring by private companies banned?
+What counts as an AI system under the AI Act?
+Is a rule-based expert system an AI system?
+When is an AI system high-risk?
+Is a CV screening tool a high-risk AI system?
+What does Annex III, point 4 cover?
+What obligations do providers of high-risk AI systems have?
+What must deployers of high-risk AI systems do?
+When is a fundamental rights impact assessment required?
+What are the transparency obligations for chatbots?
+Do deepfakes have to be labelled?
+What are the obligations of providers of general-purpose AI models?
+When does a general-purpose AI model have systemic risk?
+What is the compute threshold for systemic risk in FLOPs?
+Do open-source GPAI models have to publish a training data summary?
+Who is a provider of a GPAI model when someone fine-tunes it?
+What must the technical documentation of a high-risk system contain?
+How does the AI Act define a deployer?
+What does Article 4 AI Act require on AI literacy?
+When do the high-risk obligations apply after the Digital Omnibus?
+What changed for SMEs under Regulation (EU) 2026/1744?
+What are the penalties for prohibited AI practices?
+Does the AI Act apply to AI used only for scientific research?
+How do the AI Act and the GDPR interact for biometric data?
+Is there a right to an explanation of an individual decision under the AI Act and the GDPR?
+What does Recital 27 of the AI Act say about ethics principles?

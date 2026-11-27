@@ -1,6 +1,7 @@
 """The ``lex`` command line: corpus tools, and a check of the LLM connection."""
 
 import asyncio
+import os
 import random
 import time
 from collections import Counter
@@ -8,18 +9,19 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, get_args
 
 import typer
 import yaml
 from pydantic import BaseModel
 
 from lex.core.logging import configure_logging
+from lex.core.model_files import ModelFileError
 from lex.core.models_config import ProviderName, load_models_config
 from lex.core.settings import CliSettings, LLMSettings, Settings
 from lex.db.engine import create_engine
 from lex.embeddings.base import Embedder
-from lex.embeddings.local import LocalEmbedder, ModelFileError
+from lex.embeddings.local import LocalEmbedder
 from lex.ingest.chunking import CHUNK_SETS
 from lex.ingest.document import ParsedDocument, UnitKind
 from lex.ingest.fetch import FetchError, FetchResult, SourceClient, fetch_sources, new_http_client
@@ -27,13 +29,28 @@ from lex.ingest.freeze import write_freeze
 from lex.ingest.pipeline import IngestBusyError, IngestReport
 from lex.ingest.pipeline import ingest as run_ingest
 from lex.ingest.snapshots import SnapshotError, load_snapshot
-from lex.ingest.sources import Source, load_sources, parse_source, select_sources
+from lex.ingest.sources import (
+    Regulation,
+    Source,
+    load_sources,
+    parse_source,
+    select_sources,
+)
 from lex.llm.client import LLMClient
 from lex.llm.errors import LLMError
-from lex.llm.factory import build_provider
+from lex.llm.factory import MissingAPIKeyError, build_provider
 from lex.llm.types import Completion, Done, LLMRequest, Message, TextDelta
+from lex.retrieval.config import ChunkKind, Filters, RetrievalConfig, SearchMode
+from lex.retrieval.glossary import Glossary
+from lex.retrieval.query import plan_query
+from lex.retrieval.report import describe, latency_table
+from lex.retrieval.rerank import LocalReranker
+from lex.retrieval.retriever import RetrievalError, RetrievalResult, Retriever
+from lex.retrieval.store import PostgresCorpus
 
-app = typer.Typer(help="Lex corpus tools.", no_args_is_help=True, add_completion=False)
+app = typer.Typer(
+    help="Lex corpus, retrieval and LLM tools.", no_args_is_help=True, add_completion=False
+)
 
 _KIND_ORDER: tuple[UnitKind, ...] = (
     "chapter",
@@ -287,6 +304,134 @@ async def _smoke(llm: LLMClient) -> list[tuple[str, str, Completion, float | Non
     ]
 
 
+_DEFAULTS = RetrievalConfig()
+
+_Rewrite = Annotated[
+    bool, typer.Option(help="Rewrite the question with the LLM first (billed: about a cent).")
+]
+_Rerank = Annotated[bool, typer.Option(help="Rerank with the cross-encoder.")]
+_Mode = Annotated[SearchMode, typer.Option(help="Which searches to run.")]
+_ChunkSet = Annotated[str, typer.Option(help="Chunk set to search.")]
+
+
+@app.command()
+def search(
+    question: Annotated[str, typer.Argument(help="The question, as a user would ask it.")],
+    rewrite: _Rewrite = True,
+    rerank: _Rerank = True,
+    mode: _Mode = _DEFAULTS.mode,
+    chunk_set: _ChunkSet = _DEFAULTS.chunk_set,
+    regulation: Annotated[
+        list[str] | None,
+        typer.Option(help=f"Search only this regulation: {' or '.join(get_args(Regulation))}."),
+    ] = None,
+    kind: Annotated[
+        list[str] | None,
+        typer.Option(help=f"Search only this kind of text: {', '.join(get_args(ChunkKind))}."),
+    ] = None,
+    articles: Annotated[
+        str | None, typer.Option(help="Search only articles in this range, e.g. 5-15.")
+    ] = None,
+    show: Annotated[int, typer.Option(help="Results to show.")] = _DEFAULTS.context_size,
+) -> None:
+    """Retrieve the sources for a question and show how each stage ranked them.
+
+    Needs the database with an ingested corpus, and downloads the models on first use.
+    """
+    with _user_errors():
+        config = RetrievalConfig(rewrite=rewrite, rerank=rerank, mode=mode, chunk_set=chunk_set)
+        filters = Filters.model_validate(
+            {
+                "regulations": regulation or (),
+                "kinds": kind or (),
+                "article_range": _article_range(articles) if articles else None,
+            }
+        )
+        [result] = asyncio.run(_retrieve(Settings(), config, [question], filters))
+    typer.echo(describe(result, show))
+
+
+@app.command("search-bench")
+def search_bench(
+    queries: Annotated[Path, typer.Argument(help="Questions, one per line; # starts a comment.")],
+    rewrite: _Rewrite = True,
+    rerank: _Rerank = True,
+    mode: _Mode = _DEFAULTS.mode,
+    chunk_set: _ChunkSet = _DEFAULTS.chunk_set,
+    rerank_timeout: Annotated[
+        float, typer.Option(help="Seconds before reranking gives up; raise it to time the model.")
+    ] = _DEFAULTS.rerank_timeout_s,
+) -> None:
+    """Retrieve for every question in a file, one at a time, and print stage latencies.
+
+    A first, unmeasured search warms the models and the database up.
+    """
+    with _user_errors():
+        lines = queries.read_text("utf-8").splitlines()
+        questions = [q.strip() for q in lines if q.strip() and not q.lstrip().startswith("#")]
+        if not questions:
+            raise ValueError(f"{queries} has no questions")
+        config = RetrievalConfig(
+            rewrite=rewrite,
+            rerank=rerank,
+            mode=mode,
+            chunk_set=chunk_set,
+            rerank_timeout_s=rerank_timeout,
+        )
+        settings = Settings()
+        load = os.getloadavg()[0]
+        results = asyncio.run(_retrieve(settings, config, [questions[0], *questions], Filters()))
+    rewriting = f"rewrite on ({settings.llm_provider})" if rewrite else "rewrite off"
+    reranking = "rerank off"
+    if rerank:
+        reranking = f"rerank {settings.reranker_model} (timeout {rerank_timeout:g} s)"
+    typer.echo(
+        f"{len(questions)} questions after 1 warm-up; {chunk_set}, {mode}, {rewriting}, "
+        f"{reranking}\n{os.cpu_count()} CPUs, load average {load:.1f} at the start\n"
+    )
+    typer.echo(latency_table(results[1:]))
+
+
+def _article_range(text: str) -> tuple[int, int]:
+    first, _, last = text.partition("-")
+    try:
+        return int(first), int(last or first)
+    except ValueError:
+        raise typer.BadParameter(f"{text!r} is not a range such as 5-15") from None
+
+
+async def _retrieve(
+    settings: Settings, config: RetrievalConfig, questions: list[str], filters: Filters
+) -> list[RetrievalResult]:
+    models = load_models_config(settings.models_config)
+    llm = None
+    if config.rewrite:
+        try:
+            llm = LLMClient(build_provider(settings, models.llm))
+        except MissingAPIKeyError as error:
+            error.add_note("or search without the rewrite: --no-rewrite")
+            raise
+    embedder = LocalEmbedder(models.embedding(settings.embedding_model), settings.model_cache_dir)
+    reranker = (
+        LocalReranker(models.reranker(settings.reranker_model), settings.model_cache_dir)
+        if config.rerank
+        else None
+    )
+    engine = create_engine(settings.database_url.get_secret_value())
+    retriever = Retriever(PostgresCorpus(engine, config), embedder, reranker, config)
+    glossary = Glossary.load()
+    try:
+        results = []
+        for question in questions:
+            plan = await plan_query(question, config=config, llm=llm, glossary=glossary)
+            results.append(await retriever.retrieve(plan, filters))
+        return results
+    finally:
+        await engine.dispose()
+        if llm is not None:
+            await llm.aclose()
+
+
 def _summary(source: Source, doc: ParsedDocument) -> str:
     counts = Counter(unit.kind for unit in doc.units)
     lines = [
@@ -310,6 +455,7 @@ def _user_errors() -> Iterator[None]:
         IngestBusyError,
         ModelFileError,
         LLMError,
+        RetrievalError,
         ValueError,
         KeyError,
         OSError,

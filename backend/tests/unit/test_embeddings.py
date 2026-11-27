@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 from huggingface_hub.errors import LocalEntryNotFoundError
 
+from lex.core import model_files
+from lex.core.model_files import ModelFileError, download_model
 from lex.core.models_config import EmbeddingModelSpec, load_models_config
-from lex.embeddings import local
 from lex.embeddings.fake import FakeEmbedder, WordTokenizer
-from lex.embeddings.local import ModelFileError, download_model
 
 
 def test_word_tokenizer_counts_words_and_punctuation() -> None:
@@ -66,7 +66,7 @@ def test_download_uses_the_cache_first_and_checks_the_hash(
         assert (repo, kwargs["revision"]) == ("org/model", "0" * 40)
         return str(tmp_path)
 
-    monkeypatch.setattr(local, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(model_files, "snapshot_download", snapshot_download)
 
     assert download_model(spec_for(b"weights"), tmp_path) == tmp_path
     assert calls == [True, False]

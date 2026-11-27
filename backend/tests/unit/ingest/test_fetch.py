@@ -207,6 +207,7 @@ def pdf_source(url: str = PDF_URL) -> Source:
         {
             "slug": "guide",
             "kind": "guidance",
+            "regulation": "gdpr",
             "format": "pdf",
             "url": url,
             "title": "A guide",

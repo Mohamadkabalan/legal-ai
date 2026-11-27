@@ -1,0 +1,51 @@
+# Deterministic query expansion for keyword search (PLAN.md, section 6.1).
+#
+# When a question contains one of an entry's terms, the expansion (the wording the AI Act,
+# the GDPR and their guidance use) is added to the keyword query; nothing is replaced.
+# A term written in capitals is an acronym and matches only in capitals; other terms match
+# in any case. Every term also matches with a trailing "s", and spaces in a term also match
+# hyphens.
+
+entries:
+  # GDPR
+  - {terms: [DPIA], expansion: data protection impact assessment}
+  - {terms: [DPO], expansion: data protection officer}
+  - {terms: [SA, DPA, data protection authority], expansion: supervisory authority}
+  - {terms: [DPA, data processing agreement], expansion: processor contract binding}
+  - {terms: [EDPB], expansion: European Data Protection Board}
+  - {terms: [SCC, standard contractual clause], expansion: standard data protection clauses}
+  - {terms: [BCR], expansion: binding corporate rules}
+  - {terms: [DSAR, SAR, subject access request], expansion: right of access by the data subject}
+  - {terms: [ADM, automated decision], expansion: automated individual decision-making}
+  - {terms: [right to be forgotten, delete, deletion, deleted], expansion: erasure}
+  - {terms: [data breach, breach], expansion: personal data breach}
+  - {terms: [fine, penalty, penalties, sanction], expansion: administrative fines}
+  - {terms: [international transfer, transfer abroad], expansion: transfer to third countries}
+  - {terms: [lawful basis, legal basis], expansion: lawfulness of processing}
+  - {terms: [sensitive data, health data, biometric data], expansion: special categories of personal data}
+  - {terms: [privacy by design, privacy by default], expansion: data protection by design and by default}
+  - {terms: [privacy notice, privacy policy], expansion: information to be provided to the data subject}
+  - {terms: [anonymised, anonymized, anonymisation, anonymization], expansion: anonymous information}
+
+  # AI Act
+  - {terms: [GPAI], expansion: general-purpose AI model}
+  - {terms: [GPAI-SR, GPAISR], expansion: general-purpose AI model with systemic risk}
+  - {terms: [foundation model, large language model, LLM], expansion: general-purpose AI model}
+  - {terms: [FLOP], expansion: floating point operations}
+  - {terms: [FRIA], expansion: fundamental rights impact assessment}
+  - {terms: [QMS], expansion: quality management system}
+  - {terms: [MSA], expansion: market surveillance authority}
+  - {terms: [deepfake, deep-fake], expansion: deep fake}
+  - {terms: [chatbot, chat bot], expansion: AI system intended to interact directly with natural persons}
+  - {terms: [facial recognition, face recognition, RBI], expansion: remote biometric identification}
+  - {terms: [emotion AI, emotion detection], expansion: emotion recognition system}
+  - {terms: [social scoring, social score], expansion: social behaviour evaluation classification}
+  - {terms: [open source, open-source], expansion: free and open-source licence}
+  - {terms: [watermark, watermarking], expansion: machine-readable format detectable as artificially generated}
+
+  # Spelling: the corpus uses British spelling. Words ending in -ize, -ization and -yze
+  # get their -ise forms automatically; these are the other common differences.
+  - {terms: [behavior], expansion: behaviour}
+  - {terms: [behavioral], expansion: behavioural}
+  - {terms: [license], expansion: licence}
+  - {terms: [defense], expansion: defence}

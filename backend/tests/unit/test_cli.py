@@ -72,7 +72,7 @@ def test_fetch_downloads_into_the_data_directory(
 ) -> None:
     (tmp_path / "sources.yaml").write_text(
         "sources:\n"
-        "  - {slug: reg, kind: regulation, format: formex, celex: '32024R0001',\n"
+        "  - {slug: reg, kind: regulation, regulation: gdpr, format: formex, celex: '32024R0001',\n"
         "     title: A regulation, short_title: Reg, version_date: 2024-01-01,\n"
         "     official_url: 'https://eur-lex.europa.eu/x'}\n"
     )
@@ -151,3 +151,29 @@ def test_llm_smoke_without_a_key_says_what_to_set(monkeypatch: pytest.MonkeyPatc
 
     assert result.exit_code == 1
     assert "error: ANTHROPIC_API_KEY is not set; see .env.example" in result.stderr
+
+
+def test_search_with_the_rewrite_but_no_key_says_how_to_go_without(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("LEX_MODELS_CONFIG", str(MODELS_CONFIG))
+    monkeypatch.setenv("LEX_DATABASE_URL", "postgresql+asyncpg://lex:lex@localhost:1/unused")
+
+    result = runner.invoke(cli.app, ["search", "What is a DPIA?"])
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY is not set" in result.stderr
+    assert "--no-rewrite" in result.stderr
+
+
+def test_search_rejects_a_bad_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEX_DATABASE_URL", "postgresql+asyncpg://lex:lex@localhost:1/unused")
+
+    bad_range = runner.invoke(cli.app, ["search", "q", "--articles", "five"])
+    bad_kind = runner.invoke(cli.app, ["search", "q", "--kind", "chapter"])
+
+    assert bad_range.exit_code == 2
+    assert "is not a range such as 5-15" in bad_range.output
+    assert bad_kind.exit_code == 1
+    assert "'article', 'recital', 'annex' or 'guidance'" in bad_kind.stderr

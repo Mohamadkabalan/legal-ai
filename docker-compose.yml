@@ -38,6 +38,7 @@ services:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     volumes:
       - ./data:/app/data:ro         # sources.yaml and snapshots, for `make ingest`
+      - ./evals:/app/evals:ro       # question files, for `make search-bench`
       - models:/app/.cache          # embedding model, downloaded on first ingest
     depends_on:
       db:

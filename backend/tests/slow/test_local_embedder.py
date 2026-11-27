@@ -43,6 +43,25 @@ def test_embeddings_are_normalised_and_meaningful(embedder: LocalEmbedder) -> No
     assert embedder.tokenizer.capacity == 510
 
 
+def test_queries_get_the_instruction_and_still_find_their_passage(
+    embedder: LocalEmbedder,
+) -> None:
+    question = "Can a customer make us delete their personal data?"
+    [query] = embedder.embed_queries([question])
+    [as_document] = embedder.embed_documents([question])
+    erasure, prohibited = embedder.embed_documents(
+        [
+            "The data subject shall have the right to obtain from the controller the erasure "
+            "of personal data concerning him or her without undue delay.",
+            "The placing on the market of an AI system that deploys subliminal techniques "
+            "shall be prohibited.",
+        ]
+    )
+
+    assert cosine(query, as_document) < 0.999  # the instruction changes the embedding
+    assert cosine(query, erasure) > cosine(query, prohibited)
+
+
 def test_structural_chunks_of_the_corpus_fit_the_budget(embedder: LocalEmbedder) -> None:
     chunker = StructuralChunker(embedder.tokenizer)
     for source in load_sources(REPO / "data" / "sources.yaml"):

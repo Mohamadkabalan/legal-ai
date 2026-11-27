@@ -10,6 +10,7 @@ VALID = """
 sources:
   - slug: reg
     kind: regulation
+    regulation: gdpr
     format: formex
     celex: "32024R0001"
     title: A regulation
@@ -80,6 +81,7 @@ PDF = """
 sources:
   - slug: guide
     kind: guidance
+    regulation: gdpr
     format: pdf
     url: https://www.edpb.europa.eu/guide.pdf
     title: A guide

@@ -45,3 +45,13 @@ def test_openai_takes_no_fallbacks() -> None:
 
     with pytest.raises(ValidationError, match="OpenAI has no server-side fallback"):
         ModelsConfig.model_validate(raw)
+
+
+def test_committed_rerankers() -> None:
+    config = load_models_config(MODELS_CONFIG)
+
+    assert config.reranker("bge-reranker-base").fastembed_model == "BAAI/bge-reranker-base"
+    assert config.reranker("ms-marco-minilm-l-12-v2").max_input_tokens == 512
+    assert config.embedding("bge-base-en-v1.5").query_instruction.startswith("Represent")
+    with pytest.raises(KeyError, match="unknown reranker 'x'; known: bge-reranker-base"):
+        config.reranker("x")

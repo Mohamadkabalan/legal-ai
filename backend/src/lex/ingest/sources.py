@@ -14,6 +14,9 @@ from lex.ingest.parsers.pdf import PdfLayout, parse_pdf
 
 CELLAR_CELEX_URL = "https://publications.europa.eu/resource/celex/{celex}"
 
+Regulation = Literal["ai-act", "gdpr"]
+"""The law a document belongs to: the act itself, its recitals, or guidance on it."""
+
 
 class Source(BaseModel):
     """One document of the corpus: a Formex act from Cellar, or a guidance PDF."""
@@ -23,6 +26,8 @@ class Source(BaseModel):
     slug: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
     kind: Literal["regulation", "recitals", "guidance"]
     """``regulation``: articles and annexes; ``recitals``: recitals only; ``guidance``: a PDF."""
+    regulation: Regulation
+    """Searches restricted to one regulation see only its documents."""
     format: Literal["formex", "pdf"]
     celex: str | None = Field(default=None, pattern=r"^[03]\d{4}[A-Z]\d{4}(-\d{8})?$")
     """Formex only. ``3…`` is an act as published, ``0…-YYYYMMDD`` a consolidated version."""

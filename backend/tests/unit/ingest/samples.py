@@ -28,6 +28,7 @@ def source(slug: str = "reg", celex: str = "32024R0001") -> Source:
     return Source(
         slug=slug,
         kind="regulation",
+        regulation="gdpr",
         format="formex",
         celex=celex,
         title="A regulation",

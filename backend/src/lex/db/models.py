@@ -1,6 +1,8 @@
 """Corpus tables (documents, their units, chunks, ingestion runs) and the spend ledger.
 
-See PLAN.md, section 4.
+See PLAN.md, section 4. The materialized views that keyword search reads
+(``keyword_terms``, ``keyword_stats``) are defined in migration 0005 and queried in SQL
+(``lex.retrieval.store``); they are not mapped here.
 """
 
 import uuid
@@ -39,6 +41,7 @@ class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
         CheckConstraint("kind IN ('regulation', 'recitals', 'guidance')", name="kind"),
+        CheckConstraint("regulation IN ('ai-act', 'gdpr')", name="regulation"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -46,6 +49,9 @@ class Document(Base):
     title: Mapped[str]
     short_title: Mapped[str]
     kind: Mapped[str]
+    regulation: Mapped[str | None]
+    """``ai-act`` or ``gdpr``. Empty only for documents ingested before migration 0005,
+    until the next ingest."""
     source_format: Mapped[str]
     celex: Mapped[str | None]
     source_url: Mapped[str]
@@ -96,6 +102,7 @@ class Chunk(Base):
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
         Index("ix_chunks_chunk_set_document_id", "chunk_set", "document_id"),
         Index("ix_chunks_chunk_set_article_no", "chunk_set", "article_no"),
+        Index("ix_chunks_refs", "refs", postgresql_using="gin"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)

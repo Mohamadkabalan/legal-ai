@@ -5,6 +5,8 @@
 # `lex ingest` reads only the snapshots. See docs/adr/0002-sources-formex-via-cellar.md.
 #
 # kind: regulation = articles and annexes; recitals = recitals only; guidance = a PDF.
+# regulation: the law a document belongs to (ai-act or gdpr); EDPB guidance belongs to the
+# GDPR, Commission AI Act guidance to the AI Act. Searches can be restricted to one regulation.
 # Articles come from the consolidated text (the law as it applies today). Consolidated
 # texts contain no recitals, so recitals come from the act as published in the OJ.
 # version_date: the consolidation date, the OJ publication date for published acts, or
@@ -17,6 +19,7 @@
 sources:
   - slug: ai-act
     kind: regulation
+    regulation: ai-act
     format: formex
     celex: "02024R1689-20260727"
     title: >-
@@ -28,6 +31,7 @@ sources:
 
   - slug: ai-act-recitals
     kind: recitals
+    regulation: ai-act
     format: formex
     celex: "32024R1689"
     title: >-
@@ -39,6 +43,7 @@ sources:
 
   - slug: ai-omnibus-recitals
     kind: recitals
+    regulation: ai-act
     format: formex
     celex: "32026R1744"
     title: >-
@@ -51,6 +56,7 @@ sources:
 
   - slug: gdpr
     kind: regulation
+    regulation: gdpr
     format: formex
     celex: "02016R0679-20160504"
     title: >-
@@ -63,6 +69,7 @@ sources:
 
   - slug: gdpr-recitals
     kind: recitals
+    regulation: gdpr
     format: formex
     celex: "32016R0679"
     title: >-
@@ -89,6 +96,7 @@ sources:
 
   - slug: edpb-opinion-28-2024
     kind: guidance
+    regulation: gdpr
     format: pdf
     url: https://www.edpb.europa.eu/system/files/documents/2024-12/edpb_opinion_202428_ai-models_en.pdf
     title: >-
@@ -107,6 +115,7 @@ sources:
 
   - slug: edpb-guidelines-1-2024
     kind: guidance
+    regulation: gdpr
     format: pdf
     url: https://www.edpb.europa.eu/system/files/2026-11/edpb_guidelines_202401_legitimateinterest_v2_en.pdf
     title: >-
@@ -125,6 +134,7 @@ sources:
 
   - slug: ec-guidelines-prohibited-practices
     kind: guidance
+    regulation: ai-act
     format: pdf
     url: https://ec.europa.eu/newsroom/dae/redirection/document/112367
     title: >-
@@ -140,6 +150,7 @@ sources:
 
   - slug: ec-guidelines-ai-system-definition
     kind: guidance
+    regulation: ai-act
     format: pdf
     url: https://ec.europa.eu/newsroom/dae/redirection/document/112455
     title: >-
@@ -155,6 +166,7 @@ sources:
 
   - slug: ec-guidelines-gpai-obligations
     kind: guidance
+    regulation: ai-act
     format: pdf
     url: https://ec.europa.eu/newsroom/dae/redirection/document/118340
     title: >-

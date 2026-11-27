@@ -74,6 +74,9 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# The search queries are constant strings joined with a constant filter clause; every value
+# is a bound parameter. S608 flags any such concatenation.
+"src/lex/retrieval/store.py" = ["S608"]
 "tests/**" = [
     "S101",    # assert is the point of tests
     "RUF001",  # test data quotes legal text, typographic quotation marks included
