@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from lex.core.logging import configure_logging
 from lex.core.settings import Settings
+from lex.db import models  # noqa: F401 - registers the tables on Base.metadata
 from lex.db.base import Base
 
 config = context.config

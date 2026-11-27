@@ -29,21 +29,48 @@ Set up the git hooks once with `uv run --project backend pre-commit install`.
 
 ## Sources
 
-The corpus is listed in [data/sources.yaml](data/sources.yaml): the consolidated AI Act
-(as amended by Regulation (EU) 2026/1744) and GDPR for articles and annexes, and the acts
-as published in the Official Journal for recitals. The Formex XML of each is committed in
-`data/snapshots/` with sha256 hashes in `data/snapshots/manifest.json`, so ingestion runs
-offline and everyone parses the same text. See
-[ADR-0002](docs/adr/0002-sources-formex-via-cellar.md).
+The corpus is listed in [data/sources.yaml](data/sources.yaml):
+
+- the consolidated AI Act (as amended by Regulation (EU) 2026/1744) and GDPR, for articles
+  and annexes, and the acts as published in the Official Journal, for recitals (Formex XML
+  from Cellar; see [ADR-0002](docs/adr/0002-sources-formex-via-cellar.md));
+- five guidance documents (PDF): EDPB Opinion 28/2024 on AI models, EDPB Guidelines
+  1/2024 on legitimate interest (version 2.0), and the Commission guidelines on prohibited
+  AI practices, on the AI system definition and on the obligations of GPAI providers.
+
+Each is committed in `data/snapshots/` with sha256 hashes in
+`data/snapshots/manifest.json`, so ingestion runs offline and everyone parses the same
+text. `data/corpus-freeze.json` records the hash of the whole corpus the evals are built
+on; a test fails if the corpus changes without being frozen again.
 
 | Command | What it does |
 |---|---|
-| `make fetch` | Download the sources again from Cellar and report which changed (network) |
+| `make fetch` | Download the sources again and report which changed (network) |
 | `uv run --project backend lex parse gdpr` | Parse a snapshot and print unit counts |
 | `uv run --project backend lex parse gdpr --dump --ref gdpr/art-17` | Print one unit's tree, citations and text |
+| `uv run --project backend lex parse edpb-opinion-28-2024 --sample 10` | Print 10 random units with their PDF pages, for spot checks |
+| `uv run --project backend lex freeze` | Record the corpus hash after a deliberate corpus change |
 
-EU legal texts are reused under the Commission's reuse policy (Decision 2011/833/EU);
-only the Official Journal versions are authentic, and consolidated texts are documentation.
+The documents are reused under the EU institutions' terms; see [NOTICE](NOTICE). Only the
+Official Journal versions of legislation are authentic, and nothing Lex says is legal advice.
+
+## Ingestion
+
+```bash
+make up        # the stack must be running
+make ingest    # parse, chunk and embed every snapshot into Postgres
+```
+
+The first `make ingest` downloads the embedding model (`BAAI/bge-base-en-v1.5`, about
+220 MB, pinned to one revision in [config/models.yaml](config/models.yaml)) into a Docker
+volume, then embeds about 3,400 chunks on the CPU. On the development laptop (4 cores,
+partly busy with other containers) that took about 85 minutes in total, measured in two
+runs (59 minutes for the acts, 26 for the guidance documents). Later runs embed only new or
+changed chunks; a run with nothing to embed takes under a minute. See [ADR-0003](docs/adr/0003-local-embeddings-and-reranker.md).
+
+Two chunk sets are built side by side for the experiments: `structural-v1` (one chunk per
+paragraph, recital or annex point, split at points and sentences when too long) and
+`fixed-500-v1` (fixed-size token windows, the baseline).
 
 Architecture decisions are recorded in [docs/adr](docs/adr/).
 

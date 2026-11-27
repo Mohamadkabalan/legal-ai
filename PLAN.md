@@ -1,12 +1,14 @@
 # Lex: Implementation Plan
 
-**Status:** Phase 1 implemented on 2026-11-27 and awaiting your review. Open questions Q1–Q10 (section 14) are still open. Phase 1 used three defaults: Q1 (current law: consolidated texts plus OJ recitals), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phases 2 and 3 done on 2026-11-27 and awaiting review (not committed). Phase 1 was committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–3 used four defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
 | 0. Foundations and tooling | Done locally; awaiting review. Not committed. CI has not run on GitHub yet (no remote): the workflow passed actionlint and its steps were replayed locally |
-| 1. Regulation parsing (Formex) | Done locally; awaiting review. Not committed |
-| 2–13 | Not started |
+| 1. Regulation parsing (Formex) | Done; committed |
+| 2. Chunking, embeddings and incremental ingestion | Done locally; awaiting review. Not committed. Measured ingest in section 15 |
+| 3. Guidance documents and corpus freeze | Done locally; awaiting review. Not committed. Corpus frozen (`data/corpus-freeze.json`) |
+| 4–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
 
@@ -52,7 +54,7 @@ Everything else follows the brief.
 | `anthropic` (Python SDK) | 2.14.0 (≥ 2.0 sends API version 2026-10-21; built on httpx2; has native OpenTelemetry spans) | PyPI, Claude docs |
 | OpenAI models | `gpt-6.2-astra` ($8 / $40), `gpt-6.2-sol` ($2 / $10), `gpt-6.1-terra` ($1 / $5), `gpt-6-luna` ($0.10 / $0.50), served through the Responses API; structured outputs via `responses.parse(text_format=Model)` | developers.openai.com/api/docs/models, …/guides/structured-outputs |
 | `openai` (Python SDK) | 3.60.0 | PyPI |
-| Backend libraries | fastapi 0.165.0 (native SSE via `fastapi.sse` since 0.135), pydantic 2.14.4, pydantic-settings 2.16.3, sqlalchemy 2.1.9, asyncpg 0.32.0, alembic 1.20.1, pgvector 0.5.1, uvicorn 0.54.0, fastembed 0.9.1, onnxruntime 1.32.0, structlog 26.1.0, opentelemetry-sdk 1.45.2, slowapi 0.1.10, typer 0.29.3, httpx 0.29.0, pyyaml 6.0.4, defusedxml 0.7.1, pdfplumber 0.11.11, hypothesis 6.170.17, ruff 0.17.6, mypy 2.4.1, pytest 9.2.0, pytest-asyncio 1.5.0, testcontainers 4.15.0 | PyPI |
+| Backend libraries | fastapi 0.165.0 (native SSE via `fastapi.sse` since 0.135), pydantic 2.14.4, pydantic-settings 2.16.3, sqlalchemy 2.1.9, asyncpg 0.32.0, alembic 1.20.1, pgvector 0.5.1, uvicorn 0.54.0, fastembed 0.9.1, onnxruntime 1.32.0, structlog 26.1.0, opentelemetry-sdk 1.45.2, slowapi 0.1.10, typer 0.29.3, httpx 0.29.0, pyyaml 6.0.4, defusedxml 0.7.1, pypdfium2 5.15.2, hypothesis 6.170.17, ruff 0.17.6, mypy 2.4.1, pytest 9.2.0, pytest-asyncio 1.5.0, testcontainers 4.15.0 | PyPI |
 | Frontend libraries | next 16.4.6, react 19.3.1, tailwindcss 4.3.5, typescript 7.0.2 (the TS version actually pinned will be whatever Next 16.4 supports), eslint 10.15.0, eventsource-parser 4.1.3, react-markdown 10.1.0, vitest 5.1.2 | npm registry |
 | Images | `pgvector/pgvector:0.8.7-pg18`, `arizephoenix/phoenix` (version-tagged, matching arize-phoenix 22.1.0) | Docker Hub |
 
@@ -181,7 +183,7 @@ sequenceDiagram
 | Keyword search | Postgres full-text search: `english` config, `websearch_to_tsquery`, `ts_rank_cd`, GIN index on a generated `tsvector` | Built in, no extra service. RRF consumes only ranks | ParadeDB `pg_search` (real BM25, but a custom image), tracked as PLAN-3. Elasticsearch (heavy) |
 | DB access | SQLAlchemy 2.1 async + asyncpg + Alembic. Retrieval queries in hand-written SQL | ORM for CRUD and migrations; explicit SQL where performance and readability matter | Raw asyncpg (no migration tooling), SQLModel (adds little over SQLAlchemy) |
 | Legal source parsing | Standard-library ElementTree, through defusedxml (no DTDs or entities), over Formex 4 XML | The hierarchy is explicit in the markup; fully typed with no native dependency | lxml (not needed for this size; needs stubs for mypy), EUR-Lex HTML (bot-blocked, class heuristics), PDF (layout parsing) |
-| Guidance PDFs | pdfplumber | MIT licence; character coordinates allow header and footer stripping | PyMuPDF (AGPL), docling or unstructured (pull in torch, heavy) |
+| Guidance PDFs | pypdfium2 (PDFium; Apache-2.0/BSD) | Character coordinates, sizes and weights for layout rules; about 6 times faster than pdfplumber here (the 134-page document: 11 s against 69 s, measured 2026-11-27) | pdfplumber (pure-Python pdfminer, too slow to re-parse on every ingest), PyMuPDF (AGPL), docling or unstructured (pull in torch, heavy) |
 | Embeddings | **fastembed (ONNX, CPU) + `BAAI/bge-base-en-v1.5`** (768 dimensions, 0.21 GB, MIT) behind an `Embedder` protocol | No second API key (the brief requires "one API key"). Deterministic, free to re-run, fits a cheap CPU host. A sweep against `bge-small-en-v1.5` and `snowflake-arctic-embed-m` is planned in the experiments | Voyage `voyage-law-2` or OpenAI embeddings (second key, per-call cost; possible later swap). sentence-transformers + torch (adds 1–2 GB to the image) |
 | Reranker | **fastembed `TextCrossEncoder` + `BAAI/bge-reranker-base`** (MIT, 1.04 GB) behind a `Reranker` protocol; `Xenova/ms-marco-MiniLM-L-12-v2` as the fast fallback | Strongest ONNX reranker with a permissive licence. Runs locally, so no second key | jina-reranker-v2 (CC-BY-NC licence), Cohere or Voyage rerank (second key; tracked as PLAN-4), LLM-as-reranker (cost and latency) |
 | LLM access | Own thin `LLMProvider` protocol with `AnthropicProvider` (anthropic 2.14) and `OpenAIProvider` (openai 3.60, Responses API). Two operations: `structured(…) -> BaseModel` and `stream(…) -> AsyncIterator[Event]` | Prompts stay visible, behaviour stays explicit, and it is easy to mock. Model names and effort settings live in config | LangChain / LlamaIndex (abstractions hide the prompts), LiteLLM (an extra layer that lags new parameters such as `effort`) |
@@ -239,6 +241,7 @@ source_units (
   article_suffix text,                        -- 'a' for inserted articles
   ordinal        int not null,                -- document order
   char_start     int not null,
+  body_start     int not null,                -- after the unit's own title lines (Phase 2)
   char_end       int not null,
   unique (document_id, ref)
 );
@@ -246,9 +249,9 @@ source_units (
 chunks (
   id              uuid primary key,           -- uuid5(key): stable across re-ingests
   key             text unique not null,       -- 'structural-v1:gdpr/art-17/par-3#0'
-  chunk_set       text not null,              -- 'structural-v1' | 'fixed-512-v1' (both coexist for experiments)
+  chunk_set       text not null,              -- 'structural-v1' | 'fixed-500-v1' (both coexist for experiments)
   document_id     uuid not null references documents on delete cascade,
-  primary_ref     text not null,              -- deepest unit containing the chunk start
+  primary_ref     text not null,              -- structural: the unit the chunk was cut from; fixed: deepest unit containing it (or its start)
   refs            text[] not null,            -- every unit the chunk covers (overlap rule, section 8.3)
   unit_kind       text not null,              -- article|recital|annex|guidance
   article_no      int,
@@ -327,7 +330,7 @@ Notes:
   - Inline: footnotes (`NOTE`) are dropped; quotation marks come from `QUOT.START`/`QUOT.END`; superscripts render as `10^25`; Formex numbers render with spaces between thousands (`35 000 000`), as printed in the OJ; table rows render as `cell | cell`.
   - Citations: `Art. 6(1)(f) GDPR`, `Art. 43(1), second subparagraph, point (a) AI Act`, `Annex III, point 1(a) AI Act`, `Recital 71 GDPR`. The first subparagraph is omitted from point citations, as both regulations cite themselves.
   - Any element the parser does not know raises an error naming the article or annex, so format changes cannot silently drop text. Tests check that the letters and digits of the parsed text equal those of the source XML (footnotes excluded).
-- **PDF parser** (pdfplumber, Phase 3). It strips repeated headers and footers by y-position, drops footnotes, and detects section headings (`3.2 …`) and numbered paragraphs (`45.`). Every guidance doc gets a per-document check: the paragraph count must match the last paragraph number.
+- **PDF parser** (`lex/ingest/parsers/pdf.py`, pypdfium2). It groups characters into lines by position, drops footnotes and their markers by font size (keeping powers of ten as `10^25`), drops lines repeated in the page margins, and detects numbered paragraphs (the next number in the document's style, set out left of the text column) and section headings (a heading font and a number that can follow the previous heading). What cannot be inferred is set per document in `sources.yaml` (`layout`: pages, numbering style, unnumbered headings, blocks to omit, where the text ends), and parsing fails unless exactly the expected paragraphs 1 to N are found. Units record the PDF page they start on.
 
 ### 5.3 Chunking
 
@@ -343,7 +346,7 @@ Notes:
    - every unit's text is covered by the chunks
    - `token_count <= max_tokens` unless a single sentence is longer, which is logged
 
-**Fixed chunker (`fixed-512-v1`, the baseline for experiment (a)):** 512-token windows with 64 tokens of overlap over `documents.text`. It ignores structure (it will cut mid-sentence) and has an empty `context_prefix`. `refs` are derived through the overlap rule (section 8.3).
+**Fixed chunker (`fixed-500-v1`, the baseline for experiment (a)):** windows of 500 model tokens with 64 tokens of overlap over `documents.text`, widened to whole words; with [CLS] and [SEP] a window fills the model's 512-token input. It ignores structure (it will cut mid-sentence) and has an empty `context_prefix`. `refs` are derived through the overlap rule (section 8.3).
 
 ### 5.4 Idempotent, incremental pipeline
 
@@ -514,7 +517,7 @@ Caddy routes `/api/*` to the API (stripping the prefix) and everything else to N
 
 ### 8.3 Matching rule: chunk vs expected source
 
-A chunk **covers** a unit U when `overlap_chars(chunk, U) ≥ min(200, 0.5 × len(U))`. For a structural chunk this reduces to "the chunk lies inside U, or U is inside the chunk". For a fixed-size chunk, which may straddle units, it prevents a 20-character spill-over from counting as a hit. An expected group is satisfied when any of its refs is covered. Refs are hierarchical, so a chunk inside `art-17/par-3` covers `art-17` when the size rule holds.
+A chunk **covers** a unit U when the chunk lies inside U, or when `overlap_chars(chunk, U) ≥ min(200, 0.5 × len(U))`. For a structural chunk this means "the chunk lies inside U, or U is inside the chunk". For a fixed-size chunk, which may straddle units, it prevents a 20-character spill-over from counting as a hit. (Phase 2 added the explicit containment clause: without it, a short chunk inside a long article did not cover the article.) An expected group is satisfied when any of its refs is covered. Refs are hierarchical, so a chunk inside `art-17/par-3` covers `art-17` when the size rule holds.
 
 ### 8.4 Retrieval metrics (answerable items)
 
@@ -575,7 +578,7 @@ Faithfulness and correctness exclude refused items, and refusal metrics cover th
 
 | ID | Variants | Metrics |
 |---|---|---|
-| (a) Chunking | `fixed-512-v1` vs `structural-v1` without `context_prefix` vs `structural-v1` (default) | Retrieval and answer metrics |
+| (a) Chunking | `fixed-500-v1` vs `structural-v1` without `context_prefix` vs `structural-v1` (default) | Retrieval and answer metrics |
 | (b) Retrieval mode | vector-only vs keyword-only (retrieval metrics only) vs hybrid RRF (default) | Retrieval and answer metrics |
 | (c) Reranker | none vs `bge-reranker-base` (default), plus `ms-marco-MiniLM-L-12` (retrieval metrics only) | Retrieval and answer metrics, rerank latency |
 | (d) Cheap extras (retrieval only) | LLM rewrite off/on; reference resolver off/on; embedding sweep (bge-small, bge-base, arctic-embed-m) | Retrieval metrics, latency |
@@ -958,7 +961,7 @@ Using Sonnet 5.5 ($2 / $10) for judges and experiments would roughly halve the e
 I chose a default for each of these. Answering "defaults OK" lets me proceed, but Q1–Q3 are expensive to change later.
 
 1. **Corpus version** (expensive to change: the dataset depends on it). Default: the **current** law, meaning the consolidated AI Act as amended by Reg. 2026/1744 (as of 27 Jul 2026) and the consolidated GDPR, with recitals from the original OJ acts and the **recitals of Reg. 2026/1744** as their own document. The alternative is the original 2024/2016 OJ texts only, which are simpler but outdated on dates and obligations.
-2. **Guidance set** (expensive: dataset). Default, about 5 documents: EDPB Opinion 28/2024 (AI models), EDPB Guidelines 1/2024 (legitimate interest), and the Commission guidelines on prohibited AI practices, on the AI system definition and on GPAI obligations. Do you want other documents, such as EDPB guidelines on consent or on DPIAs, or the GPAI Code of Practice?
+2. **Guidance set** (expensive: dataset). Default, about 5 documents: EDPB Opinion 28/2024 (AI models), EDPB Guidelines 1/2024 (legitimate interest), and the Commission guidelines on prohibited AI practices, on the AI system definition and on GPAI obligations. Do you want other documents, such as EDPB guidelines on consent or on DPIAs, or the GPAI Code of Practice? Phase 3 applied this default.
 3. **Model allocation and eval budget.** Default: `claude-opus-5-5` for rewrite, generation, judges and dataset generation, for an estimated total eval cost of about $110 (section 12). Alternatives: Sonnet 5.5 for the judges and the public demo, and Haiku 5.5 for rewrites (lower latency and cost). Do you approve the budget, and which models should each role use?
 4. **Dataset size and your review time.** Default: 120 items with a 40/80 dev/test split, about 2–3 hours of review plus about 1 hour of labelling 30 judge examples. Do you also want to hand-write around 10 questions to measure the lexical-overlap bias?
 5. **Hosting.** Hetzner Cloud VM with at least 8 GB RAM, plus a domain for TLS. Do you have an account and a domain, or a preferred region?
@@ -1006,6 +1009,31 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 - **CLI logging** defaults to the console format (`CliSettings`), while the API keeps JSON. Both follow `LEX_LOG_LEVEL` and `LEX_LOG_FORMAT`.
 - **Golden files** live in `backend/tests/fixtures/golden/` and are regenerated with `LEX_UPDATE_GOLDEN=1 uv run pytest tests/unit/ingest/test_corpus.py`; their diff is the review.
 - **The property test** generates random Formex acts with hypothesis (100 examples, about 8 s).
+
+**Decisions made during Phase 2:**
+- The fixed baseline is `fixed-500-v1` (500 text tokens plus [CLS]/[SEP] fill bge's 512-token input), not `fixed-512-v1`.
+- The embedding model is pinned in `config/models.yaml` (repo, commit, model sha256); fastembed cannot pin revisions, so files are fetched with huggingface_hub and loaded via `specific_model_path`. The Docker build context is now the repo root so the image contains `config/`.
+- `token_count` counts the whole embedding input (prefix plus text), so `max_tokens=400` guarantees nothing is truncated.
+- Units gained `body_start`; chunk text never includes titles (they go into the context prefix).
+- The document-level skip of section 5.4 is dropped: every run re-parses and re-chunks (seconds); only changed chunks are embedded and only changed rows rewritten.
+- `POST /ingest` moves to Phase 8 with the other endpoints.
+- Matching rule 8.3 now counts containment explicitly.
+- Embedding throughput on the development laptop (i7-10510U, other containers using about 6 of 8 threads) was 150–300 tokens/s; the corpus has about 450K tokens to embed across both chunk sets.
+- **Measured ingest (2026-11-27, `time make ingest` in the api container, same laptop under that load):** first run embedded 2,133 chunks in 3,443 s (58 min 57 s wall clock; 3,412 s of it embedding). Chunks per document, structural / fixed: ai-act 791 / 171, ai-act-recitals 206 / 95, ai-omnibus-recitals 57 / 28, gdpr 462 / 82, gdpr-recitals 179 / 62. The GDPR rows show "updated" rather than "added" because the database already held fake-embedder rows from a development test. Second run: `embedded=0` in 10.2 s (21 s wall clock including model load).
+
+**Decisions made during Phase 3:**
+- **Guidance set: the Q2 default**, in the latest versions published on 2026-11-27: EDPB Opinion 28/2024; EDPB Guidelines 1/2024 **version 2.0** (adopted 10 November 2026, replacing the 2024 consultation version); and the Commission guidelines on prohibited AI practices (C(2025) 5052), on the AI system definition (C(2025) 5053) and on GPAI obligations (C(2025) 7719), which are the formally adopted versions behind the Commission's download links. Changing the set stays cheap until the golden dataset is generated in Phase 6; a change means `lex fetch`, `lex freeze` and `make ingest`.
+- **pypdfium2 instead of pdfplumber**, for speed (see section 3). PDFium's nominal font size is 1 in these files, so sizes are taken from the text matrix; its inferred word spaces are used, and lines are grouped by position so a raised footnote marker stays on its line.
+- **Per-document layout in `sources.yaml`**, with the paragraph count as a hard check. The counts were confirmed independently by scanning every outdented number in each PDF (no gaps: 136, 136, 433, 64 and 141).
+- **Footnotes are left out** of guidance text, as in the acts. A raised number after "10" is a power of ten unless it is the next footnote number.
+- **Known limitation:** two annex subheadings of the GPAI guidelines (A.2.1, A.2.2) are set in a regular italic, which the parser does not treat as a heading font; their text stays in section A.2.
+- **Guidance refs** are `{slug}/para-N` and `{slug}/sec-2.1` (`sec-ii.1` for an Arabic section inside a Roman part); citations read "EDPB Opinion 28/2024, para. 45". `source_units.page` (migration 0003) holds the PDF page, for links and spot checks.
+- **Fixed-size windows** take the kind of the first content unit they cover, so filters by kind (article, recital, annex, guidance) never see "chapter".
+- **Corpus freeze:** `lex freeze` writes `data/corpus-freeze.json` (the hash of `sources.yaml` and every snapshot); a test fails when the corpus differs from it.
+- **Footnotes are found by position, not size alone:** smaller-type lines below a page's last body line, from the first starting with a footnote number, plus any in the footnotes' own size (continued footnotes). A first version that dropped only text more than 1 pt smaller kept the 10 pt footnotes of the EDPB Opinion (body 11 pt), about 22,000 characters; the Commission tables in 11 pt type (body 12 pt) are kept.
+- **A sentence too long for the model itself** (over 510 tokens with its context prefix) is split between words instead of being truncated by the model. It happened once, for a table flattened into one run of text (prohibited-practices guidelines, para. 9).
+- **Measured ingest of the guidance documents** (2026-11-27, `time docker compose exec -T -e HF_HUB_OFFLINE=1 api lex ingest`, development laptop): 1,342 new chunks embedded in 1,558 s (26 min wall clock), with the model loaded from the volume cache and no network for the Hugging Face hub. After the footnote fix, a re-run re-embedded only the 231 changed chunks (369 s), and the next run embedded 0 in 37 s. Chunks per document, structural / fixed: edpb-opinion-28-2024 147 / 44, edpb-guidelines-1-2024 145 / 50, ec-guidelines-prohibited-practices 490 / 164, ec-guidelines-ai-system-definition 64 / 16, ec-guidelines-gpai-obligations 144 / 44; 3,441 chunks in the whole corpus.
+- **Reuse terms checked** (2026-11-27): Commission content is CC BY 4.0 (legal notice); EDPB content may be reused with acknowledgement and without distortion (copyright page). Attribution and the changes Lex makes are in `NOTICE`.
 
 **Tracked issues.** Any code TODO must reference one of these IDs.
 

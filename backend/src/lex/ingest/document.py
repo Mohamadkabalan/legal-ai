@@ -20,6 +20,8 @@ UnitKind = Literal[
     "recital",
     "annex",
     "annex_part",
+    "guidance_section",
+    "guidance_paragraph",
 ]
 
 
@@ -43,7 +45,12 @@ class Unit(BaseModel):
     article_suffix: str | None
     ordinal: int
     """Position in document order (pre-order), starting at 0."""
+    page: int | None = None
+    """For PDF sources: the page the unit starts on, counted from 1."""
     char_start: int
+    body_start: int
+    """Where the text after the unit's own title and heading lines starts (``char_start``
+    for units without a title). Chunks leave the title lines out of their text."""
     char_end: int
     text: str
 
@@ -84,6 +91,8 @@ class ParsedDocument(BaseModel):
                 raise ValueError(f"{where} ordinal {unit.ordinal}, expected {ordinal}")
             if not 0 <= unit.char_start < unit.char_end <= len(self.text):
                 raise ValueError(f"{where} span [{unit.char_start}, {unit.char_end}) is invalid")
+            if not unit.char_start <= unit.body_start <= unit.char_end:
+                raise ValueError(f"{where} body_start {unit.body_start} is outside the span")
             if self.text[unit.char_start : unit.char_end] != unit.text:
                 raise ValueError(f"{where} text does not match the document text at its span")
             if unit.parent_ref is not None:

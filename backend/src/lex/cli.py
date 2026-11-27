@@ -1,9 +1,11 @@
 """The ``lex`` command line: corpus tools that need no database."""
 
 import asyncio
+import random
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -11,9 +13,17 @@ import typer
 import yaml
 
 from lex.core.logging import configure_logging
-from lex.core.settings import CliSettings
+from lex.core.models_config import load_models_config
+from lex.core.settings import CliSettings, Settings
+from lex.db.engine import create_engine
+from lex.embeddings.base import Embedder
+from lex.embeddings.local import LocalEmbedder, ModelFileError
+from lex.ingest.chunking import CHUNK_SETS
 from lex.ingest.document import ParsedDocument, UnitKind
-from lex.ingest.fetch import CellarClient, FetchError, FetchResult, fetch_sources, new_http_client
+from lex.ingest.fetch import FetchError, FetchResult, SourceClient, fetch_sources, new_http_client
+from lex.ingest.freeze import write_freeze
+from lex.ingest.pipeline import IngestBusyError, IngestReport
+from lex.ingest.pipeline import ingest as run_ingest
 from lex.ingest.snapshots import SnapshotError, load_snapshot
 from lex.ingest.sources import Source, load_sources, parse_source, select_sources
 
@@ -29,11 +39,14 @@ _KIND_ORDER: tuple[UnitKind, ...] = (
     "recital",
     "annex",
     "annex_part",
+    "guidance_section",
+    "guidance_paragraph",
 )
 
 
 class _Paths:
     def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
         self.sources = data_dir / "sources.yaml"
         self.snapshots = data_dir / "snapshots"
 
@@ -65,13 +78,88 @@ def fetch(
         results = asyncio.run(_fetch(sources, paths.snapshots))
     for result in results:
         typer.echo(
-            f"{result.slug:22} {result.status:9} {result.files:3} files  sha256 {result.sha256}"
+            f"{result.slug:36} {result.status:9} {result.files:3} files  sha256 {result.sha256}"
         )
 
 
 async def _fetch(sources: list[Source], snapshots_dir: Path) -> list[FetchResult]:
     async with new_http_client() as http:
-        return await fetch_sources(sources, snapshots_dir, CellarClient(http))
+        return await fetch_sources(sources, snapshots_dir, SourceClient(http))
+
+
+@app.command()
+def ingest(
+    ctx: typer.Context,
+    slugs: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Sources to ingest (default: all; documents no longer listed are deleted)."
+        ),
+    ] = None,
+    chunk_sets: Annotated[
+        list[str] | None, typer.Option("--chunk-set", help="Chunk sets to build (default: all).")
+    ] = None,
+) -> None:
+    """Load the snapshots into Postgres and embed every new or changed chunk."""
+    paths: _Paths = ctx.obj
+    with _user_errors():
+        settings = Settings()
+        sources = select_sources(load_sources(paths.sources), slugs or [])
+        spec = load_models_config(settings.models_config).embedding(settings.embedding_model)
+        embedder = LocalEmbedder(spec, settings.model_cache_dir)
+        report = asyncio.run(
+            _ingest(
+                settings,
+                sources,
+                paths.snapshots,
+                embedder,
+                chunk_sets or list(CHUNK_SETS),
+                not slugs,
+            )
+        )
+    typer.echo(_ingest_table(report))
+
+
+async def _ingest(
+    settings: Settings,
+    sources: list[Source],
+    snapshots_dir: Path,
+    embedder: Embedder,
+    chunk_sets: list[str],
+    prune: bool,
+) -> IngestReport:
+    engine = create_engine(settings.database_url.get_secret_value())
+    try:
+        return await run_ingest(
+            engine, sources, snapshots_dir, embedder, chunk_sets=chunk_sets, prune=prune
+        )
+    finally:
+        await engine.dispose()
+
+
+def _ingest_table(report: IngestReport) -> str:
+    header = (
+        f"{'document':36} {'units':>6}  {'chunk set':14} {'chunks':>6} {'added':>6} "
+        f"{'updated':>7} {'unchanged':>9} {'deleted':>7}"
+    )
+    lines = [header]
+    for doc in report.documents:
+        for i, (name, stats) in enumerate(doc.chunk_sets.items()):
+            first = f"{doc.slug:36} {doc.units:6}" if i == 0 else " " * 43
+            lines.append(
+                f"{first}  {name:14} {stats.chunks:6} {stats.added:6} {stats.updated:7} "
+                f"{stats.unchanged:9} {stats.deleted:7}"
+            )
+    embed_seconds = sum(doc.embed_seconds for doc in report.documents)
+    lines.append(
+        f"embedded={report.embedded} in {report.seconds:.1f} s "
+        f"(embedding {embed_seconds:.1f} s), run {report.run_id}"
+    )
+    if report.deleted_documents:
+        lines.append(
+            f"deleted documents no longer in sources.yaml: {', '.join(report.deleted_documents)}"
+        )
+    return "\n".join(lines)
 
 
 @app.command()
@@ -82,6 +170,9 @@ def parse(
     ref: Annotated[
         str | None, typer.Option(help="With --dump: only this unit and its text, e.g. gdpr/art-17.")
     ] = None,
+    sample: Annotated[
+        int, typer.Option(help="Print this many random units with their page, for spot checks.")
+    ] = 0,
 ) -> None:
     """Parse a snapshot and print a summary, or the unit tree with --dump."""
     paths: _Paths = ctx.obj
@@ -95,14 +186,31 @@ def parse(
         typer.echo(doc.outline(ref))
         if ref is not None:
             typer.echo(f"\n{doc.unit(ref).text}")
+    elif sample:
+        rng = random.Random(0)  # noqa: S311 - a reproducible sample for spot checks
+        for unit in rng.sample(doc.units, min(sample, len(doc.units))):
+            page = f"p. {unit.page}" if unit.page else "-"
+            excerpt = " ".join(unit.text.split())[:160]
+            typer.echo(f"{page:>7}  {unit.citation_label}\n         {excerpt}")
     else:
         typer.echo(_summary(source, doc))
+
+
+@app.command()
+def freeze(ctx: typer.Context) -> None:
+    """Record the corpus hash in data/corpus-freeze.json; evals are built on this corpus."""
+    paths: _Paths = ctx.obj
+    with _user_errors():
+        result = write_freeze(paths.data_dir, datetime.now(UTC).replace(microsecond=0))
+    typer.echo(f"corpus sha256 {result.sha256} ({len(result.snapshots)} snapshots)")
 
 
 def _summary(source: Source, doc: ParsedDocument) -> str:
     counts = Counter(unit.kind for unit in doc.units)
     lines = [
-        f"{source.slug}: {source.short_title}, CELEX {source.celex}, version {source.version_date}",
+        f"{source.slug}: {source.short_title}, "
+        f"{f'CELEX {source.celex}' if source.celex else source.source_url}, "
+        f"version {source.version_date}",
         f"  {len(doc.text):,} characters, {len(doc.units):,} units",
     ]
     lines += [f"  {kind:13} {counts[kind]:5}" for kind in _KIND_ORDER if counts[kind]]
@@ -114,7 +222,16 @@ def _user_errors() -> Iterator[None]:
     """Report expected failures as one line on stderr and exit 1, without a traceback."""
     try:
         yield
-    except (FetchError, SnapshotError, ValueError, KeyError, OSError, yaml.YAMLError) as error:
+    except (
+        FetchError,
+        SnapshotError,
+        IngestBusyError,
+        ModelFileError,
+        ValueError,
+        KeyError,
+        OSError,
+        yaml.YAMLError,
+    ) as error:
         message = error.args[0] if isinstance(error, KeyError) and error.args else error
         typer.echo(f"error: {message}", err=True)
         for note in getattr(error, "__notes__", []):

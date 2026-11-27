@@ -5,8 +5,9 @@ import httpx
 import pytest
 
 from lex.ingest import fetch
-from lex.ingest.fetch import CellarClient, FetchError, fetch_sources, new_http_client, unpack
+from lex.ingest.fetch import FetchError, SourceClient, fetch_sources, new_http_client, unpack
 from lex.ingest.snapshots import read_manifest
+from lex.ingest.sources import Source
 from tests.unit.ingest.samples import ACT_XML, source, zip_of
 
 CELEX_URL = "https://publications.europa.eu/resource/celex/32024R0001"
@@ -46,8 +47,8 @@ class FakeCellar:
     async def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
 
-    def client(self, http: httpx.AsyncClient) -> CellarClient:
-        return CellarClient(http, sleep=self.sleep)
+    def client(self, http: httpx.AsyncClient) -> SourceClient:
+        return SourceClient(http, sleep=self.sleep)
 
 
 def serve(
@@ -195,3 +196,80 @@ async def test_fetch_sources_pauses_between_documents(tmp_path: Path) -> None:
 
     assert pauses == [1.5]
     assert set(read_manifest(tmp_path)) == {"one", "two"}
+
+
+PDF_URL = "https://ec.europa.eu/newsroom/dae/redirection/document/1"
+PDF_FINAL = "https://www.edpb.europa.eu/system/files/guide.pdf"
+
+
+def pdf_source(url: str = PDF_URL) -> Source:
+    return Source.model_validate(
+        {
+            "slug": "guide",
+            "kind": "guidance",
+            "format": "pdf",
+            "url": url,
+            "title": "A guide",
+            "short_title": "Guide",
+            "version_date": "2024-01-01",
+            "official_url": "https://ec.europa.eu/guide",
+            "layout": {"pages": "1", "paragraphs": "dot", "paragraph_count": 1},
+        }
+    )
+
+
+async def test_downloads_a_pdf_following_redirects_within_europa_eu() -> None:
+    fake, http = serve(
+        {
+            PDF_URL: [httpx.Response(302, headers={"location": PDF_FINAL})],
+            PDF_FINAL: [
+                httpx.Response(200, headers={"content-type": "/"}, content=b"%PDF-1.7 ...")
+            ],
+        }
+    )
+    async with http:
+        download = await fake.client(http).download(pdf_source())
+
+    assert download.resolved_url == PDF_FINAL
+    assert download.files == {"guide.pdf": b"%PDF-1.7 ..."}
+    assert fake.requests[0].headers["accept"] == "application/pdf"
+
+
+@pytest.mark.parametrize(
+    ("responses", "message"),
+    [
+        (
+            {PDF_URL: [httpx.Response(302, headers={"location": "https://evil.example/a.pdf"})]},
+            "only https on europa.eu",
+        ),
+        (
+            {
+                PDF_URL: [
+                    httpx.Response(302, headers={"location": "http://www.edpb.europa.eu/a.pdf"})
+                ]
+            },
+            "only https on europa.eu",
+        ),
+        (
+            {PDF_URL: [httpx.Response(200, content=b"<html>not a pdf</html>")]},
+            "did not return a PDF",
+        ),
+        ({PDF_URL: [httpx.Response(404)]}, "returned HTTP 404"),
+        ({PDF_URL: [httpx.Response(302, headers={"location": PDF_URL})]}, "more than 5 redirects"),
+    ],
+)
+async def test_pdf_downloads_are_checked(
+    responses: dict[str, list[httpx.Response | Exception]], message: str
+) -> None:
+    fake, http = serve(responses)
+    async with http:
+        with pytest.raises(FetchError, match=message):
+            await fake.client(http).download(pdf_source())
+
+
+async def test_a_pdf_url_off_europa_eu_is_refused_before_any_request() -> None:
+    fake, http = serve({})
+    async with http:
+        with pytest.raises(FetchError, match=r"only https on europa\.eu"):
+            await fake.client(http).download(pdf_source("https://example.com/guide.pdf"))
+    assert fake.requests == []

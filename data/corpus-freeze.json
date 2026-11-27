@@ -1,0 +1,17 @@
+{
+  "sha256": "3fea420d3dd843566cc270562e85f2b87e1060d1303e6f3a598994147bf0747d",
+  "frozen_at": "2026-11-27T17:09:47Z",
+  "sources_sha256": "5e3a44b8cadd74bf40afc9255a57af175fd5bd1aff3cc293d667538e9dbde990",
+  "snapshots": {
+    "ai-act": "0bfe05e09a61414fbd48eb4953c1d40e262e4a293995d611ab47b18224c63766",
+    "ai-act-recitals": "df8dec3a69857d8afa60a6345bb467234c775db5e9bd539c2f4f5206522fc4b4",
+    "ai-omnibus-recitals": "dd477c3c742591f526b42225c13445575df42f5b118174982fdd6f4809462a0b",
+    "ec-guidelines-ai-system-definition": "3e9896e889c4f228541c0d6f8beee05a7fce4eb0e615e255f2b18918ebb9f3fa",
+    "ec-guidelines-gpai-obligations": "e5087ff0c977300d1371a83865bef2091428c77eb8041080c6b81a898b1c21c5",
+    "ec-guidelines-prohibited-practices": "96ead7f370164ec26651cf9584c4363117b4561bba2064f6dc4ddc90edb96964",
+    "edpb-guidelines-1-2024": "b6398433f6f4c2338798e8fa9414afdaa6f94ef366b03b51051ee4a6f65b5f4b",
+    "edpb-opinion-28-2024": "0c64668b1d99d7daf3fda7254cb19de3c157d14e2766362f79b60bcd32f586e5",
+    "gdpr": "da81729cf560c741b7df4dfa88f9c513a9ebab35994db025d4fca12b4c11a3db",
+    "gdpr-recitals": "3971443cb928dbf830dc61a5c11a4bd7512e5140c8ca36d1919b5aeb95050a6e"
+  }
+}

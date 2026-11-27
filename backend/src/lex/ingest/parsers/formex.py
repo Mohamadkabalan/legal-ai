@@ -7,28 +7,29 @@ Two variants are handled:
 - A consolidated text: root ``CONS.ACT``, with the annexes inline as ``CONS.ANNEX``.
   Consolidated texts contain no recitals.
 
-Parsing has two steps. The XML becomes a tree of nodes, then the tree is laid out as
-text: one line per block (heading, run of sentences, list item, table row), joined by
-newlines, recording each unit's span on the way. Any element the parser does not
-recognise raises ``FormexError``, so a change in the format cannot silently drop text.
+The XML becomes a tree of nodes (``parsers.tree``), which is then laid out as text with
+one line per block (heading, run of sentences, list item, table row). Any element the
+parser does not recognise raises ``FormexError``, so a change in the format cannot
+silently drop text.
 """
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
 from typing import Literal
-from xml.etree.ElementTree import Element, ParseError
+from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import ParseError as XMLParseError
 
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
-from lex.ingest.document import Correction, ParsedDocument, Unit, UnitKind
+from lex.ingest.document import Correction, ParsedDocument
+from lex.ingest.parsers.tree import Node, ParseError, Part, build_document
 
 FormexPart = Literal["regulation", "recitals"]
 """Which part of an act to parse: the articles and annexes, or the recitals."""
 
 
-class FormexError(ValueError):
+class FormexError(ParseError):
     """The XML does not have the structure this parser expects."""
 
 
@@ -56,35 +57,6 @@ _POINT_LABELS = (
     re.compile(r"(?P<seg>\d+(?:\.\d+)*[a-z]*)\.?"),  # 1.  3.1.  1a
     re.compile(r"(?P<seg>[a-z])\."),  # a.
 )
-
-
-@dataclass(eq=False)
-class _Node:
-    kind: UnitKind | None
-    """``None`` for a node that only shapes the layout, e.g. a list item in a recital."""
-    lead: str = ""
-    """Number printed at the start of the first line: ``1.``, ``(a)``, ``(26)``."""
-    parts: list["str | _Node"] = field(default_factory=list)
-    label: str = ""
-    heading: str | None = None
-    segment: str = ""
-    """This node's step in the ref, e.g. ``par-3``."""
-    article_no: int | None = None
-    article_suffix: str = ""
-    index: int = 0
-    """1-based position of a subparagraph in its paragraph or article."""
-    ref: str = ""
-    parent_ref: str | None = None
-    start: int = 0
-    end: int = 0
-    text: str = ""
-
-    @property
-    def article(self) -> str:
-        return f"{self.article_no}{self.article_suffix}"
-
-
-Part = str | _Node
 
 
 def parse_formex(
@@ -121,17 +93,20 @@ def parse_formex(
             raise FormexError("annexes found both inline and in separate files")
         nodes = [_enacting_child(child) for child in enacting_terms]
         nodes += [_annex(annex) for annex in inline_annexes or annexes]
-    document = _Node(kind=None, parts=list(nodes))
-    _assign_refs(document, slug=slug, parent_ref=None)
-    for correction in corrections:
-        _correct(document, correction)
-    return _build(document, slug=slug, short_title=short_title)
+    return build_document(
+        Node(kind=None, parts=list(nodes)),
+        slug=slug,
+        short_title=short_title,
+        cite=lambda chain, short_title: f"{_locator(chain)} {short_title}",
+        path_step=_path_step,
+        corrections=corrections,
+    )
 
 
 def _parse_xml(name: str, data: bytes) -> Element:
     try:
         return fromstring(data, forbid_dtd=True)
-    except (ParseError, DefusedXmlException) as error:
+    except (XMLParseError, DefusedXmlException) as error:
         raise FormexError(f"{name}: not acceptable XML: {error}") from error
 
 
@@ -246,16 +221,16 @@ def _lines(part: Part) -> list[str]:
     return lines
 
 
-def _numbered(np: Element, *, units: bool) -> _Node:
+def _numbered(np: Element, *, units: bool) -> Node:
     """A numbered block in a list or annex: ``NO.P``, then ``TXT`` and any ``P``s."""
     _check_children(np, {"NO.P", "TXT", "P"}, "NP")
     lead = _clean(_inline_content(_required(np, "NO.P")))
     parts = [part for child in np if child.tag != "NO.P" for part in _blocks(child, units=units)]
     point = _point_label(lead) if units else None
     if point is None:
-        return _Node(kind=None, lead=lead, parts=parts)
+        return Node(kind=None, lead=lead, parts=parts)
     label, segment = point
-    return _Node(kind="point", lead=lead, parts=parts, label=label, segment=f"pt-{segment}")
+    return Node(kind="point", lead=lead, parts=parts, label=label, segment=f"pt-{segment}")
 
 
 def _point_label(lead: str) -> tuple[str, str] | None:
@@ -266,10 +241,10 @@ def _point_label(lead: str) -> tuple[str, str] | None:
     return None
 
 
-def _quoted_paragraph(parag: Element) -> _Node:
+def _quoted_paragraph(parag: Element) -> Node:
     lead = _clean(_inline_content(_required(parag, "NO.PARAG")))
     body = [part for alinea in parag.iterfind("ALINEA") for part in _blocks(alinea, units=False)]
-    return _Node(kind=None, lead=lead, parts=body)
+    return Node(kind=None, lead=lead, parts=body)
 
 
 def _table(tbl: Element) -> list[Part]:
@@ -285,7 +260,7 @@ def _table(tbl: Element) -> list[Part]:
 # --- Structure ----------------------------------------------------------------------
 
 
-def _enacting_child(elem: Element) -> _Node:
+def _enacting_child(elem: Element) -> Node:
     match elem.tag:
         case "DIVISION":
             return _division(elem)
@@ -294,7 +269,7 @@ def _enacting_child(elem: Element) -> _Node:
     raise FormexError(f"unexpected <{elem.tag}> in ENACTING.TERMS")
 
 
-def _division(div: Element) -> _Node:
+def _division(div: Element) -> Node:
     title = _required(div, "TITLE")
     title_lines = _plain_lines(_required(title, "TI"))
     match = _DIVISION_TITLE.fullmatch(title_lines[0]) if title_lines else None
@@ -302,25 +277,26 @@ def _division(div: Element) -> _Node:
         raise FormexError(f"unrecognised division title {title_lines!r}")
     word, number = match[1].capitalize(), match[2]
     heading_lines = _plain_lines(title.find("STI"))
-    node = _Node(
+    node = Node(
         kind="chapter" if word == "Chapter" else "section",
         label=f"{word} {number}",
         heading=" ".join(heading_lines) or None,
         segment=f"{'chap' if word == 'Chapter' else 'sec'}-{number.lower()}",
         parts=[*title_lines, *heading_lines],
+        title_parts=len(title_lines) + len(heading_lines),
     )
     node.parts += [_enacting_child(child) for child in div if child.tag != "TITLE"]
     return node
 
 
-def _article(art: Element) -> _Node:
+def _article(art: Element) -> Node:
     title = " ".join(_plain_lines(_required(art, "TI.ART")))
     match = _ARTICLE_TITLE.fullmatch(title)
     if match is None:
         raise FormexError(f"unrecognised article title {title!r}")
     _check_children(art, {"TI.ART", "STI.ART", "PARAG", "ALINEA"}, title)
     heading = " ".join(_plain_lines(art.find("STI.ART")))
-    node = _Node(
+    node = Node(
         kind="article",
         label=title,
         heading=heading or None,
@@ -328,6 +304,7 @@ def _article(art: Element) -> _Node:
         article_no=int(match[1]),
         article_suffix=match[2],
         parts=[title, heading] if heading else [title],
+        title_parts=2 if heading else 1,
     )
     paragraphs, alineas = art.findall("PARAG"), art.findall("ALINEA")
     if paragraphs and alineas:
@@ -341,13 +318,13 @@ def _article(art: Element) -> _Node:
     return node
 
 
-def _paragraph(parag: Element) -> _Node:
+def _paragraph(parag: Element) -> Node:
     number = _clean(_inline_content(_required(parag, "NO.PARAG")))
     match = _PARAGRAPH_NUMBER.fullmatch(number)
     if match is None:
         raise FormexError(f"unrecognised paragraph number {number!r}")
     _check_children(parag, {"NO.PARAG", "ALINEA"}, f"paragraph {number}")
-    return _Node(
+    return Node(
         kind="paragraph",
         lead=number,
         label=match[1],
@@ -368,7 +345,7 @@ def _body(alineas: list[Element], *, noun: str) -> list[Part]:
     if len(alineas) > len(_ORDINALS):
         raise FormexError(f"{len(alineas)} {noun}s; at most {len(_ORDINALS)} are supported")
     return [
-        _Node(
+        Node(
             kind="subparagraph",
             label=f"{_ORDINALS[index - 1]} {noun}",
             segment=f"sub-{index}",
@@ -379,7 +356,7 @@ def _body(alineas: list[Element], *, noun: str) -> list[Part]:
     ]
 
 
-def _recitals(act: Element) -> list[_Node]:
+def _recitals(act: Element) -> list[Node]:
     group = act.find("PREAMBLE/GR.CONSID")
     if group is None:
         raise FormexError("no recitals (PREAMBLE/GR.CONSID); consolidated texts have none")
@@ -387,7 +364,7 @@ def _recitals(act: Element) -> list[_Node]:
     return [_recital(consid) for consid in group.iterfind("CONSID")]
 
 
-def _recital(consid: Element) -> _Node:
+def _recital(consid: Element) -> Node:
     _check_children(consid, {"NP"}, "CONSID")
     node = _numbered(_required(consid, "NP"), units=False)
     match = _RECITAL_NUMBER.fullmatch(node.lead)
@@ -397,7 +374,7 @@ def _recital(consid: Element) -> _Node:
     return node
 
 
-def _annex(annex: Element) -> _Node:
+def _annex(annex: Element) -> Node:
     title = _required(annex, "TITLE")
     title_lines = _plain_lines(_required(title, "TI"))
     match = _ANNEX_TITLE.fullmatch(title_lines[0]) if title_lines else None
@@ -406,12 +383,13 @@ def _annex(annex: Element) -> _Node:
     number = match[1].upper()
     _check_children(annex, {"BIB.INSTANCE", "TITLE", "CONTENTS"}, f"Annex {number}")
     sti_lines = _plain_lines(title.find("STI"))
-    node = _Node(
+    node = Node(
         kind="annex",
         label=f"Annex {number}",
         heading=" ".join(sti_lines or title_lines[1:]) or None,
         segment=f"annex-{number.lower()}",
         parts=[*title_lines, *sti_lines],
+        title_parts=len(title_lines) + len(sti_lines),
     )
     try:
         node.parts += _blocks(_required(annex, "CONTENTS"), units=True)
@@ -421,24 +399,26 @@ def _annex(annex: Element) -> _Node:
     return node
 
 
-def _annex_part(seq: Element) -> _Node:
+def _annex_part(seq: Element) -> Node:
     """A titled group in an annex: ``Section A ...``, or a numbered heading ``1. Introduction``."""
     title = _required(seq, "TITLE")
     ti = _required(title, "TI")
     if (np := ti.find("NP")) is not None:
         node = _numbered(np, units=True)
         node.heading = " ".join(line for part in node.parts for line in _lines(part)) or None
+        node.title_parts = len(node.parts)
     else:
         lines, sti_lines = _plain_lines(ti), _plain_lines(title.find("STI"))
         match = _ANNEX_PART_TITLE.fullmatch(lines[0]) if lines else None
         if match is None:
             raise FormexError(f"unrecognised annex section title {lines!r}")
-        node = _Node(
+        node = Node(
             kind="annex_part",
             label=f"{match[1]} {match[2]}",
             heading=" ".join([match[3], *lines[1:], *sti_lines]).strip() or None,
             segment=f"{_ANNEX_PART_SEGMENT[match[1]]}-{match[2].lower()}",
             parts=[*lines, *sti_lines],
+            title_parts=len(lines) + len(sti_lines),
         )
     node.parts += [
         part for child in seq if child.tag != "TITLE" for part in _block(child, units=True)
@@ -446,102 +426,10 @@ def _annex_part(seq: Element) -> _Node:
     return node
 
 
-# --- Layout and units ---------------------------------------------------------------
+# --- Citations ------------------------------------------------------------------
 
 
-def _layout(node: _Node, start: int) -> str:
-    """Render the node as text, recording its span and its descendants' from ``start``."""
-    pieces: list[str] = []
-    pos = start
-    if node.lead:
-        pieces.append(f"{node.lead} " if node.parts else node.lead)
-        pos += len(pieces[-1])
-    for i, part in enumerate(node.parts):
-        if i:
-            pieces.append("\n")
-            pos += 1
-        pieces.append(_layout(part, pos) if isinstance(part, _Node) else part)
-        pos += len(pieces[-1])
-    node.text = "".join(pieces)
-    node.start, node.end = start, pos
-    return node.text
-
-
-def _walk(node: _Node) -> Iterator[_Node]:
-    yield node
-    for part in node.parts:
-        if isinstance(part, _Node):
-            yield from _walk(part)
-
-
-def _assign_refs(node: _Node, *, slug: str, parent_ref: str | None) -> None:
-    # Chapters, articles, recitals and annexes are numbered across the whole act, so their
-    # refs start at the document. Everything else is numbered inside its parent unit.
-    if node.kind is not None:
-        rooted = node.kind in ("chapter", "article", "recital", "annex") or parent_ref is None
-        node.ref = f"{slug}/{node.segment}" if rooted else f"{parent_ref}/{node.segment}"
-        node.parent_ref, parent_ref = parent_ref, node.ref
-    for part in node.parts:
-        if isinstance(part, _Node):
-            _assign_refs(part, slug=slug, parent_ref=parent_ref)
-
-
-def _correct(root: _Node, correction: Correction) -> None:
-    target = next((node for node in _walk(root) if node.ref == correction.ref), None)
-    if target is None:
-        raise FormexError(f"correction for {correction.ref}: no such unit")
-    hits = [
-        (node, i, part)
-        for node in _walk(target)
-        for i, part in enumerate(node.parts)
-        if isinstance(part, str) and correction.old in part
-    ]
-    occurrences = sum(part.count(correction.old) for _, _, part in hits)
-    if occurrences != 1:
-        raise FormexError(
-            f"correction for {correction.ref}: "
-            f"the old text occurs {occurrences} times, expected once"
-        )
-    [(node, i, part)] = hits
-    node.parts[i] = part.replace(correction.old, correction.new)
-
-
-def _build(root: _Node, *, slug: str, short_title: str) -> ParsedDocument:
-    text = _layout(root, 0)
-    units: list[Unit] = []
-
-    def visit(node: _Node, chain: list[_Node]) -> None:
-        if node.kind is not None:
-            chain = [*chain, node]
-            if node.start == node.end:
-                raise FormexError(f"{node.ref}: empty unit")
-            article = next((n for n in chain if n.kind == "article"), None)
-            units.append(
-                Unit(
-                    ref=node.ref,
-                    parent_ref=node.parent_ref,
-                    kind=node.kind,
-                    label=node.label,
-                    heading=node.heading,
-                    path=" > ".join([short_title, *(_path_step(n) for n in chain)]),
-                    citation_label=f"{_locator(chain)} {short_title}",
-                    article_no=article.article_no if article else None,
-                    article_suffix=(article.article_suffix or None) if article else None,
-                    ordinal=len(units),
-                    char_start=node.start,
-                    char_end=node.end,
-                    text=node.text,
-                )
-            )
-        for part in node.parts:
-            if isinstance(part, _Node):
-                visit(part, chain)
-
-    visit(root, [])
-    return ParsedDocument(slug=slug, text=text, units=tuple(units))
-
-
-def _path_step(node: _Node) -> str:
+def _path_step(node: Node) -> str:
     match node.kind:
         case "article":
             return f"Art. {node.article}"
@@ -554,7 +442,7 @@ def _path_step(node: _Node) -> str:
     return node.label
 
 
-def _locator(nodes: list[_Node]) -> str:
+def _locator(nodes: list[Node]) -> str:
     """Build the citation of the last node: ``Art. 5(1)(h)(iii)``, ``Annex III, point 1(a)``.
 
     The first subparagraph is left out of point citations ("Art. 6(1)(f)"), as both

@@ -1,0 +1,129 @@
+"""Corpus tables: documents, their units, chunks and ingestion runs (PLAN.md, section 4)."""
+
+import uuid
+from datetime import date, datetime
+from typing import Any
+
+from pgvector.sqlalchemy import VECTOR
+from sqlalchemy import CheckConstraint, Computed, ForeignKey, Index, Text, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
+from sqlalchemy.orm import Mapped, mapped_column
+
+from lex.db.base import Base
+
+EMBEDDING_DIMENSIONS = 768
+"""Fixed by the schema. A model with another width needs a migration and a re-embed."""
+
+LEX_NAMESPACE = uuid.UUID("5d0f8f1e-3c1a-4f4e-9a59-2f0b6f6c9e21")
+"""Namespace for the deterministic (uuid5) ids of documents, units and chunks."""
+
+
+def stable_id(kind: str, key: str) -> uuid.UUID:
+    return uuid.uuid5(LEX_NAMESPACE, f"{kind}:{key}")
+
+
+class Document(Base):
+    __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint("kind IN ('regulation', 'recitals', 'guidance')", name="kind"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+    title: Mapped[str]
+    short_title: Mapped[str]
+    kind: Mapped[str]
+    source_format: Mapped[str]
+    celex: Mapped[str | None]
+    source_url: Mapped[str]
+    official_url: Mapped[str]
+    version_date: Mapped[date]
+    language: Mapped[str] = mapped_column(server_default="en")
+    raw_sha256: Mapped[str]
+    text: Mapped[str]
+    """The canonical text; all unit and chunk offsets point into it."""
+    ingested_at: Mapped[datetime]
+    """When this content was last stored; unchanged on a re-ingest of the same content."""
+
+
+class SourceUnit(Base):
+    __tablename__ = "source_units"
+    __table_args__ = (UniqueConstraint("document_id", "ref"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("source_units.id", ondelete="CASCADE")
+    )
+    ref: Mapped[str]
+    kind: Mapped[str]
+    label: Mapped[str]
+    heading: Mapped[str | None]
+    path: Mapped[str]
+    citation_label: Mapped[str]
+    article_no: Mapped[int | None]
+    article_suffix: Mapped[str | None]
+    ordinal: Mapped[int]
+    char_start: Mapped[int]
+    body_start: Mapped[int]
+    char_end: Mapped[int]
+    page: Mapped[int | None]
+    """For PDF sources: the page the unit starts on."""
+
+
+class Chunk(Base):
+    __tablename__ = "chunks"
+    __table_args__ = (
+        Index(
+            "ix_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+        Index("ix_chunks_chunk_set_document_id", "chunk_set", "document_id"),
+        Index("ix_chunks_chunk_set_article_no", "chunk_set", "article_no"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    chunk_set: Mapped[str]
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    primary_ref: Mapped[str]
+    refs: Mapped[list[str]] = mapped_column(ARRAY(Text()))
+    unit_kind: Mapped[str]
+    article_no: Mapped[int | None]
+    path: Mapped[str]
+    citation_label: Mapped[str]
+    char_start: Mapped[int]
+    char_end: Mapped[int]
+    text: Mapped[str]
+    context_prefix: Mapped[str]
+    token_count: Mapped[int]
+    content_hash: Mapped[str]
+    embedding_model: Mapped[str]
+    embedding: Mapped[Any] = mapped_column(VECTOR(EMBEDDING_DIMENSIONS))
+    tsv: Mapped[Any] = mapped_column(
+        TSVECTOR(),
+        Computed(
+            "to_tsvector('english'::regconfig, context_prefix || ' ' || text)", persisted=True
+        ),
+    )
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+
+
+class IngestionRun(Base):
+    __tablename__ = "ingestion_runs"
+    __table_args__ = (
+        CheckConstraint("status IN ('running', 'completed', 'failed', 'abandoned')", name="status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    trigger: Mapped[str]
+    chunk_sets: Mapped[list[str]] = mapped_column(ARRAY(Text()))
+    status: Mapped[str]
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    stats: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    error: Mapped[str | None]

@@ -1,8 +1,10 @@
-"""``lex fetch``: download source documents from Cellar and store them as snapshots.
+"""``lex fetch``: download source documents and store them as snapshots.
 
-Cellar, the Publications Office repository behind EUR-Lex, serves a document's Formex
-XML by content negotiation on its CELEX URL. It answers with a 303 redirect to the
-stored package, a zip of XML files. EUR-Lex's own HTML pages block scripted clients.
+Acts come from Cellar, the Publications Office repository behind EUR-Lex: it serves a
+document's Formex XML by content negotiation on its CELEX URL, answering with a 303
+redirect to the stored package, a zip of XML files. (EUR-Lex's own HTML pages block
+scripted clients.) Guidance documents are PDFs downloaded from the EDPB and Commission
+websites; redirects are followed only over HTTPS and only within europa.eu.
 
 The fetcher is deliberately polite: one request at a time, a pause between documents,
 an identifying User-Agent, and retries with exponential backoff that honour
@@ -42,6 +44,8 @@ USER_AGENT = f"lex/{__version__} (EU legal text snapshot fetcher; one request at
 CELLAR_HOST = "publications.europa.eu"
 # Cellar answers 400 when Accept-Language is missing.
 FORMEX_HEADERS = {"Accept": "application/zip;mtype=fmx4", "Accept-Language": "eng"}
+PDF_HEADERS = {"Accept": "application/pdf"}
+MAX_REDIRECTS = 5
 TIMEOUT = httpx.Timeout(30.0)
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER_SECONDS = 60.0
@@ -80,7 +84,9 @@ def new_http_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.
     )
 
 
-class CellarClient:
+class SourceClient:
+    """Downloads sources: Formex packages from Cellar, guidance PDFs from their publishers."""
+
     def __init__(
         self,
         http: httpx.AsyncClient,
@@ -94,16 +100,19 @@ class CellarClient:
         self._backoff_seconds = backoff_seconds
         self._sleep = sleep
 
+    async def download(self, source: Source) -> Download:
+        return await (self.pdf(source) if source.format == "pdf" else self.formex(source))
+
     async def formex(self, source: Source) -> Download:
         """Download and unpack the Formex package of a source."""
-        response = await self._get(source.source_url)
+        response = await self._get(source.source_url, FORMEX_HEADERS)
         location = response.headers.get("location")
         if response.status_code != httpx.codes.SEE_OTHER or location is None:
             raise FetchError(
                 f"{source.celex}: expected a redirect from Cellar, got HTTP {response.status_code}"
             )
         package_url = _cellar_https_url(location)
-        response = await self._get(package_url)
+        response = await self._get(package_url, FORMEX_HEADERS)
         content_type = response.headers.get("content-type", "")
         if response.status_code != httpx.codes.OK or not content_type.startswith("application/zip"):
             raise FetchError(
@@ -112,12 +121,31 @@ class CellarClient:
             )
         return Download(resolved_url=package_url, files=unpack(response.content))
 
-    async def _get(self, url: str) -> httpx.Response:
+    async def pdf(self, source: Source) -> Download:
+        """Download a guidance PDF, following redirects within europa.eu."""
+        url = _europa_https_url(source.source_url)
+        for _ in range(MAX_REDIRECTS + 1):
+            response = await self._get(url, PDF_HEADERS)
+            location = response.headers.get("location")
+            if not response.is_redirect or location is None:
+                break
+            url = _europa_https_url(str(response.url.join(location)))
+        else:
+            raise FetchError(f"{source.slug}: more than {MAX_REDIRECTS} redirects")
+        if response.status_code != httpx.codes.OK:
+            raise FetchError(f"{source.slug}: GET {url} returned HTTP {response.status_code}")
+        if not response.content.startswith(b"%PDF-"):
+            raise FetchError(f"{source.slug}: {url} did not return a PDF")
+        if len(response.content) > MAX_PACKAGE_BYTES:
+            raise FetchError(f"{source.slug}: the PDF exceeds {MAX_PACKAGE_BYTES} bytes")
+        return Download(resolved_url=url, files={source.pdf_name: response.content})
+
+    async def _get(self, url: str, headers: dict[str, str]) -> httpx.Response:
         """GET without following redirects, retrying transport errors and transient statuses."""
         for attempt in range(1, self._attempts + 1):
             delay = self._backoff_seconds * 2 ** (attempt - 1)
             try:
-                response = await self._http.get(url, headers=FORMEX_HEADERS)
+                response = await self._http.get(url, headers=headers)
             except httpx.TransportError as error:
                 if attempt == self._attempts:
                     raise FetchError(f"GET {url} failed: {error!r}") from error
@@ -150,6 +178,15 @@ def _cellar_https_url(location: str) -> str:
     return urlunsplit(parts._replace(scheme="https"))
 
 
+def _europa_https_url(url: str) -> str:
+    """Accept only HTTPS URLs on europa.eu, where the EU institutions publish."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme != "https" or not (host == "europa.eu" or host.endswith(".europa.eu")):
+        raise FetchError(f"refusing to fetch {url!r}: only https on europa.eu is allowed")
+    return url
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("retry-after", "")
     return min(float(value), MAX_RETRY_AFTER_SECONDS) if value.isdigit() else None
@@ -178,7 +215,7 @@ def unpack(package: bytes) -> dict[str, bytes]:
 async def fetch_sources(
     sources: list[Source],
     snapshots_dir: Path,
-    cellar: CellarClient,
+    client: SourceClient,
     *,
     pause_seconds: float = 1.0,
     sleep: Sleep = asyncio.sleep,
@@ -188,7 +225,7 @@ async def fetch_sources(
     for i, source in enumerate(sources):
         if i:
             await sleep(pause_seconds)
-        download = await cellar.formex(source)
+        download = await client.download(source)
         results.append(await asyncio.to_thread(store_download, source, download, snapshots_dir))
     return results
 

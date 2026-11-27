@@ -34,7 +34,8 @@ class SnapshotFile(BaseModel):
 class SnapshotEntry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    celex: str
+    celex: str | None
+    """For Formex sources; ``None`` for PDFs."""
     source_url: str
     resolved_url: str
     """The Cellar URL the content was finally served from."""
@@ -59,7 +60,7 @@ def content_sha256(files: Mapping[str, bytes]) -> str:
 
 def make_entry(
     *,
-    celex: str,
+    celex: str | None,
     source_url: str,
     resolved_url: str,
     retrieved_at: datetime,

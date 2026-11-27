@@ -1,0 +1,15 @@
+# Models Lex uses. Code never names a model; it reads this file (LEX_MODELS_CONFIG).
+# Phase 4 adds the LLM roles and their prices.
+
+embeddings:
+  # The local ONNX build fastembed uses for BAAI/bge-base-en-v1.5 (MIT licence).
+  # Pinned to one commit of the Hugging Face repository, and the model file is checked
+  # against its sha256 after download. Verified on 2026-11-27.
+  bge-base-en-v1.5:
+    repo: Qdrant/bge-base-en-v1.5-onnx-Q
+    revision: 199291fdd1aa89faf9c20b722dc72ad5e17aa0d0
+    model_file: model_optimized.onnx
+    model_sha256: 4e556722bc4f65716c544c8a931f1e90fb3f866e5741fd93a96f051d673339c7
+    fastembed_model: BAAI/bge-base-en-v1.5
+    dimensions: 768
+    max_input_tokens: 512

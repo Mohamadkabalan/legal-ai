@@ -5,8 +5,11 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from sqlalchemy import make_url, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
+
+from lex.db.engine import create_engine
+from tests.integration.migrate import upgrade
 
 # Keep in sync with the `db` service in docker-compose.yml.
 POSTGRES_IMAGE = "pgvector/pgvector:0.8.7-pg18"
@@ -31,3 +34,17 @@ async def database_url(postgres_server_url: str) -> AsyncIterator[str]:
             await conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
     finally:
         await admin.dispose()
+
+
+@pytest.fixture
+async def migrated_url(database_url: str) -> str:
+    """A database with all migrations applied."""
+    await upgrade(database_url)
+    return database_url
+
+
+@pytest.fixture
+async def engine(migrated_url: str) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(migrated_url)
+    yield engine
+    await engine.dispose()

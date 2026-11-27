@@ -114,6 +114,71 @@
       }
     }
   },
+  "ec-guidelines-ai-system-definition": {
+    "celex": null,
+    "source_url": "https://ec.europa.eu/newsroom/dae/redirection/document/112455",
+    "resolved_url": "https://ec.europa.eu/newsroom/dae/redirection/document/112455",
+    "retrieved_at": "2026-11-27T16:52:42Z",
+    "sha256": "3e9896e889c4f228541c0d6f8beee05a7fce4eb0e615e255f2b18918ebb9f3fa",
+    "files": {
+      "ec-guidelines-ai-system-definition.pdf": {
+        "sha256": "fe39f41d061184a913c32f1f92aaaa30a096858fa168c6053e22a19eef58910e",
+        "bytes": 333765
+      }
+    }
+  },
+  "ec-guidelines-gpai-obligations": {
+    "celex": null,
+    "source_url": "https://ec.europa.eu/newsroom/dae/redirection/document/118340",
+    "resolved_url": "https://ec.europa.eu/newsroom/dae/redirection/document/118340",
+    "retrieved_at": "2026-11-27T16:52:46Z",
+    "sha256": "e5087ff0c977300d1371a83865bef2091428c77eb8041080c6b81a898b1c21c5",
+    "files": {
+      "ec-guidelines-gpai-obligations.pdf": {
+        "sha256": "13481bd90108505c477165c8aefb13dbe7a83847bad0e983e09115f78aeefe78",
+        "bytes": 544991
+      }
+    }
+  },
+  "ec-guidelines-prohibited-practices": {
+    "celex": null,
+    "source_url": "https://ec.europa.eu/newsroom/dae/redirection/document/112367",
+    "resolved_url": "https://ec.europa.eu/newsroom/dae/redirection/document/112367",
+    "retrieved_at": "2026-11-27T16:52:39Z",
+    "sha256": "96ead7f370164ec26651cf9584c4363117b4561bba2064f6dc4ddc90edb96964",
+    "files": {
+      "ec-guidelines-prohibited-practices.pdf": {
+        "sha256": "298bf8677884b333fae6d5f84aac947f45a59dff6027ca038ba08615092fd82f",
+        "bytes": 1204912
+      }
+    }
+  },
+  "edpb-guidelines-1-2024": {
+    "celex": null,
+    "source_url": "https://www.edpb.europa.eu/system/files/2026-11/edpb_guidelines_202401_legitimateinterest_v2_en.pdf",
+    "resolved_url": "https://www.edpb.europa.eu/system/files/2026-11/edpb_guidelines_202401_legitimateinterest_v2_en.pdf",
+    "retrieved_at": "2026-11-27T16:52:26Z",
+    "sha256": "b6398433f6f4c2338798e8fa9414afdaa6f94ef366b03b51051ee4a6f65b5f4b",
+    "files": {
+      "edpb-guidelines-1-2024.pdf": {
+        "sha256": "bdf1385cc8a3bc93dc0f449e1b001c19dd14902b86f357f378229264e3c4546b",
+        "bytes": 564121
+      }
+    }
+  },
+  "edpb-opinion-28-2024": {
+    "celex": null,
+    "source_url": "https://www.edpb.europa.eu/system/files/documents/2024-12/edpb_opinion_202428_ai-models_en.pdf",
+    "resolved_url": "https://www.edpb.europa.eu/system/files/documents/2024-12/edpb_opinion_202428_ai-models_en.pdf",
+    "retrieved_at": "2026-11-27T16:52:21Z",
+    "sha256": "0c64668b1d99d7daf3fda7254cb19de3c157d14e2766362f79b60bcd32f586e5",
+    "files": {
+      "edpb-opinion-28-2024.pdf": {
+        "sha256": "addcafb4e28028fa87d13a15f91d593ac4b38c4d897be901e38556b5f816a50e",
+        "bytes": 728647
+      }
+    }
+  },
   "gdpr": {
     "celex": "02016R0679-20160504",
     "source_url": "https://publications.europa.eu/resource/celex/02016R0679-20160504",

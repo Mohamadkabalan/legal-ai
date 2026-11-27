@@ -1,0 +1,11 @@
+# The API image is built from the repo root (docker-compose.yml). Send only what it needs.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/.python-version
+!backend/src/
+!backend/alembic.ini
+!backend/migrations/
+!backend/docker/
+!config/
+**/__pycache__

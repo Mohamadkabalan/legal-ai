@@ -5,7 +5,7 @@ BACKEND := backend
 # Local commands read the repo-root .env (see .env.example).
 UV_ENV := uv run --env-file ../.env
 
-.PHONY: help up down logs dev migrate fetch test lint fmt
+.PHONY: help up down logs dev migrate fetch ingest test lint fmt
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
@@ -32,6 +32,9 @@ migrate: .env ## Apply migrations to the local database
 
 fetch: ## Download the source documents into data/snapshots/ and report what changed
 	uv run --project $(BACKEND) lex fetch
+
+ingest: ## Load the snapshots into the running stack and embed them (first run downloads the model)
+	docker compose exec -T api lex ingest
 
 test: ## Run unit and integration tests (integration tests need Docker)
 	cd $(BACKEND) && uv run pytest

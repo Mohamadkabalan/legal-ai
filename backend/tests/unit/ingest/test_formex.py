@@ -4,6 +4,7 @@ import pytest
 
 from lex.ingest.document import Correction, ParsedDocument
 from lex.ingest.parsers.formex import FormexError, FormexPart, parse_formex
+from lex.ingest.parsers.tree import ParseError
 
 
 def parse(
@@ -284,7 +285,7 @@ def test_correction_replaces_text_inside_its_unit() -> None:
 def test_correction_that_does_not_apply_exactly_once_fails(
     correction: Correction, message: str
 ) -> None:
-    with pytest.raises(FormexError, match=message):
+    with pytest.raises(ParseError, match=message):
         parse(article("1", alinea("A law is a law.")), corrections=(correction,))
 
 
@@ -312,7 +313,7 @@ def test_correction_that_does_not_apply_exactly_once_fails(
     ],
 )
 def test_unexpected_structure_fails_loudly(body: str, message: str) -> None:
-    with pytest.raises(FormexError, match=message):
+    with pytest.raises(ParseError, match=message):  # FormexError, or empty unit
         parse(body)
 
 

@@ -1,23 +1,16 @@
 import asyncio
-from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.integration.migrate import alembic_config
+
 pytestmark = pytest.mark.integration
 
-ALEMBIC_INI = Path(__file__).parents[2] / "alembic.ini"
 VECTOR_VERSION = "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
-
-
-def _alembic_config(database_url: str) -> Config:
-    config = Config(ALEMBIC_INI)
-    config.attributes["database_url"] = database_url
-    return config
 
 
 async def _scalar(database_url: str, sql: str) -> object:
@@ -33,7 +26,7 @@ async def _scalar(database_url: str, sql: str) -> object:
 
 
 async def test_upgrade_to_head_enables_pgvector(database_url: str) -> None:
-    config = _alembic_config(database_url)
+    config = alembic_config(database_url)
 
     await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -45,7 +38,7 @@ async def test_upgrade_to_head_enables_pgvector(database_url: str) -> None:
 
 
 async def test_migrations_round_trip(database_url: str) -> None:
-    config = _alembic_config(database_url)
+    config = alembic_config(database_url)
 
     await asyncio.to_thread(command.upgrade, config, "head")
     await asyncio.to_thread(command.downgrade, config, "base")
@@ -53,3 +46,11 @@ async def test_migrations_round_trip(database_url: str) -> None:
 
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await _scalar(database_url, VECTOR_VERSION) is not None
+
+
+async def test_models_match_the_migrations(database_url: str) -> None:
+    config = alembic_config(database_url)
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    # Raises if autogenerate would produce any operation, i.e. models and migrations differ.
+    await asyncio.to_thread(command.check, config)

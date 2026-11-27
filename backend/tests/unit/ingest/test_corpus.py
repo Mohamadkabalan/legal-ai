@@ -31,6 +31,15 @@ EXPECTED_COUNTS: dict[str, dict[str, int]] = {
     "ai-act-recitals": {"recital": 180},
     "ai-omnibus-recitals": {"recital": 47},
 }
+# Guidance: the last numbered paragraph of each PDF, counted by hand.
+EXPECTED_COUNTS |= {
+    "edpb-opinion-28-2024": {"guidance_paragraph": 136},
+    "edpb-guidelines-1-2024": {"guidance_paragraph": 136},
+    "ec-guidelines-prohibited-practices": {"guidance_paragraph": 433},
+    "ec-guidelines-ai-system-definition": {"guidance_paragraph": 64},
+    "ec-guidelines-gpai-obligations": {"guidance_paragraph": 141},
+}
+FORMEX_SLUGS = ["ai-act", "ai-act-recitals", "ai-omnibus-recitals", "gdpr", "gdpr-recitals"]
 INSERTED_BY_OMNIBUS = {"4a", "60a", "75a", "75b", "75c", "75d"}
 
 GOLDEN_REFS = [
@@ -43,6 +52,9 @@ GOLDEN_REFS = [
     "gdpr/art-6",
     "gdpr/art-17",
     "gdpr/art-22",
+    "edpb-opinion-28-2024/sec-1.1",
+    "ec-guidelines-ai-system-definition/sec-ii.1",
+    "ec-guidelines-gpai-obligations/para-5",
 ]
 
 
@@ -105,7 +117,7 @@ def test_consolidated_ai_act_adds_exactly_what_the_omnibus_inserts(
     assert annexes(consolidated) == [*annexes(ai_act_as_published), "Annex XIV"]
 
 
-@pytest.mark.parametrize("slug", sorted(EXPECTED_COUNTS))
+@pytest.mark.parametrize("slug", FORMEX_SLUGS)
 def test_numbering_is_consecutive(corpus: dict[str, ParsedDocument], slug: str) -> None:
     doc = corpus[slug]
     kind = "recital" if slug.endswith("recitals") else "article"
@@ -131,11 +143,12 @@ def _alphanumerics(text: str) -> str:
     return re.sub(r"[\W_]", "", text)
 
 
-@pytest.mark.parametrize("slug", sorted(EXPECTED_COUNTS))
+@pytest.mark.parametrize("slug", FORMEX_SLUGS)
 def test_no_text_is_lost_or_duplicated(
     sources: dict[str, Source], snapshots: dict[str, dict[str, bytes]], slug: str
 ) -> None:
     source = sources[slug]
+    assert source.kind != "guidance"  # this check is for Formex sources
     files = snapshots[slug]
     roots = [fromstring(data) for _, data in sorted(files.items())]
     act = next(root for root in roots if root.tag in ("ACT", "CONS.ACT"))

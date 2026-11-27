@@ -4,10 +4,15 @@
 # EUR-Lex) into data/snapshots/<slug>/ and records hashes in data/snapshots/manifest.json.
 # `lex ingest` reads only the snapshots. See docs/adr/0002-sources-formex-via-cellar.md.
 #
-# kind: regulation = articles and annexes; recitals = recitals only.
+# kind: regulation = articles and annexes; recitals = recitals only; guidance = a PDF.
 # Articles come from the consolidated text (the law as it applies today). Consolidated
 # texts contain no recitals, so recitals come from the act as published in the OJ.
-# version_date: the consolidation date, or the OJ publication date for published acts.
+# version_date: the consolidation date, the OJ publication date for published acts, or
+# the adoption date for guidance.
+#
+# Guidance PDFs are parsed from their layout; `layout` says what cannot be inferred
+# (see backend/src/lex/ingest/parsers/pdf.py). Parsing fails unless it finds exactly
+# `paragraph_count` numbered paragraphs, counted by hand from each PDF.
 
 sources:
   - slug: ai-act
@@ -81,3 +86,85 @@ sources:
           persons on the basis of racial or ethnic origin, political opinion, religion or beliefs,
           trade union membership, genetic or health status or sexual orientation, or processing
           that results in measures having such an effect.
+
+  - slug: edpb-opinion-28-2024
+    kind: guidance
+    format: pdf
+    url: https://www.edpb.europa.eu/system/files/documents/2024-12/edpb_opinion_202428_ai-models_en.pdf
+    title: >-
+      EDPB Opinion 28/2024 on certain data protection aspects related to the processing of
+      personal data in the context of AI models
+    short_title: EDPB Opinion 28/2024
+    version_date: 2024-12-17
+    official_url: https://www.edpb.europa.eu/our-work-tools/our-documents/opinion-board-art-64/opinion-282024-certain-data-protection-aspects_en
+    layout:
+      pages: 2-4,6-35  # page 5 is the table of contents
+      paragraphs: dot
+      paragraph_count: 136
+      headings: [Executive summary]
+      omit: [The European Data Protection Board]  # the preamble ("Having regard to...")
+      stop_at: For the European Data Protection Board
+
+  - slug: edpb-guidelines-1-2024
+    kind: guidance
+    format: pdf
+    url: https://www.edpb.europa.eu/system/files/2026-11/edpb_guidelines_202401_legitimateinterest_v2_en.pdf
+    title: >-
+      EDPB Guidelines 1/2024 on processing of personal data based on Article 6(1)(f) GDPR,
+      version 2.0
+    short_title: EDPB Guidelines 1/2024
+    version_date: 2026-11-10
+    official_url: https://www.edpb.europa.eu/system/files/2026-11/edpb_guidelines_202401_legitimateinterest_v2_en.pdf
+    layout:
+      pages: 3,6-43  # pages 4-5 are the table of contents
+      paragraphs: bare
+      paragraph_count: 136
+      headings: [Executive summary]
+      omit: [The European Data Protection Board]
+      stop_at: For the European Data Protection Board
+
+  - slug: ec-guidelines-prohibited-practices
+    kind: guidance
+    format: pdf
+    url: https://ec.europa.eu/newsroom/dae/redirection/document/112367
+    title: >-
+      Commission Guidelines on prohibited artificial intelligence practices established by
+      Regulation (EU) 2024/1689 (AI Act), C(2025) 5052 final
+    short_title: Commission Guidelines on prohibited AI practices
+    version_date: 2025-07-29
+    official_url: https://digital-strategy.ec.europa.eu/en/library/guidelines-prohibited-ai-practices
+    layout:
+      pages: 6-134
+      paragraphs: parens
+      paragraph_count: 433
+
+  - slug: ec-guidelines-ai-system-definition
+    kind: guidance
+    format: pdf
+    url: https://ec.europa.eu/newsroom/dae/redirection/document/112455
+    title: >-
+      Commission Guidelines on the definition of an artificial intelligence system established
+      by Regulation (EU) 2024/1689 (AI Act), C(2025) 5053 final
+    short_title: Commission Guidelines on the AI system definition
+    version_date: 2025-07-29
+    official_url: https://digital-strategy.ec.europa.eu/en/library/commission-publishes-guidelines-ai-system-definition-facilitate-first-ai-acts-rules-application
+    layout:
+      pages: 2-13
+      paragraphs: parens
+      paragraph_count: 64
+
+  - slug: ec-guidelines-gpai-obligations
+    kind: guidance
+    format: pdf
+    url: https://ec.europa.eu/newsroom/dae/redirection/document/118340
+    title: >-
+      Commission Guidelines on the scope of the obligations for providers of general-purpose
+      AI models established by Regulation (EU) 2024/1689 (AI Act), C(2025) 7719 final
+    short_title: Commission Guidelines on GPAI obligations
+    version_date: 2025-11-19
+    official_url: https://digital-strategy.ec.europa.eu/en/library/guidelines-scope-obligations-providers-general-purpose-ai-models-under-ai-act
+    layout:
+      pages: 4-36  # pages 2-3 are the table of contents
+      paragraphs: parens
+      paragraph_count: 141
+      headings: ["Annex: Training compute"]

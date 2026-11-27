@@ -23,6 +23,7 @@ def unit(
         "article_suffix": None,
         "ordinal": 0,
         "char_start": start,
+        "body_start": start,
         "char_end": end,
         "text": TEXT[start:end],
     }
@@ -72,6 +73,7 @@ def test_unknown_ref_raises_key_error() -> None:
         ((ARTICLE, unit("doc/art-1/par-1", 10, 99)), "is invalid"),
         ((ARTICLE, unit("doc/art-1/par-1", 12, 12)), "is invalid"),
         ((ARTICLE, PAR_1.model_copy(update={"text": "1. Frist."})), "text does not match"),
+        ((ARTICLE.model_copy(update={"body_start": 99}),), "body_start 99 is outside"),
         ((PAR_1, ARTICLE), "missing or later in order"),
         (
             (ARTICLE, PAR_1, unit("doc/art-1/par-1/pt-a", 20, 22, parent="doc/art-1/par-1")),

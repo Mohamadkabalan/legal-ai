@@ -1,0 +1,30 @@
+Lex
+Copyright (c) 2026 The Lex authors. The code is licensed under the MIT licence (LICENSE).
+
+The corpus in data/snapshots/ is not covered by that licence. It is made up of documents
+of the European Union institutions, reused under their terms as checked on 2026-11-27:
+
+European Union legislation (Regulation (EU) 2024/1689, Regulation (EU) 2026/1744,
+Regulation (EU) 2016/679), from the Publications Office of the European Union (Cellar,
+EUR-Lex). © European Union, https://eur-lex.europa.eu. Reuse is authorised under
+Commission Decision 2011/833/EU on the reuse of Commission documents, provided the source
+is acknowledged. Only the texts published in the Official Journal of the European Union
+are authentic; consolidated texts are documentation tools.
+
+European Commission guidelines (C(2025) 5052 final, C(2025) 5053 final, C(2025) 7719
+final), from https://digital-strategy.ec.europa.eu. © European Union, 2025. Licensed under
+Creative Commons Attribution 4.0 International (CC BY 4.0), as stated in the Commission's
+legal notice (https://commission.europa.eu/legal-notice_en).
+
+European Data Protection Board documents (Opinion 28/2024; Guidelines 1/2024, version
+2.0), from https://www.edpb.europa.eu. Source: European Data Protection Board. Reuse is
+authorised for commercial and non-commercial purposes provided the source is
+acknowledged and the meaning of the documents is not distorted
+(https://www.edpb.europa.eu/copyright_en). The EDPB is not liable for any consequence of
+the reuse.
+
+Changes: the snapshots are stored exactly as downloaded. For search and display, Lex
+extracts their text: footnotes, page headers and footers, page numbers and tables of
+contents are left out, layout is normalised, and one official correction (GDPR
+recital 71, corrigendum OJ L 127, 23.5.2018, p. 2) is applied. Answers quote and cite the
+documents; they are not legal advice.

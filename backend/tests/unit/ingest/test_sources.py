@@ -34,7 +34,15 @@ def test_committed_source_list(data_dir: Path) -> None:
         "ai-omnibus-recitals",
         "gdpr",
         "gdpr-recitals",
+        "edpb-opinion-28-2024",
+        "edpb-guidelines-1-2024",
+        "ec-guidelines-prohibited-practices",
+        "ec-guidelines-ai-system-definition",
+        "ec-guidelines-gpai-obligations",
     ]
+    pdf = next(s for s in sources if s.format == "pdf")
+    assert pdf.source_url == str(pdf.url)
+    assert pdf.pdf_name == "edpb-opinion-28-2024.pdf"
     assert (
         sources[0].source_url == "https://publications.europa.eu/resource/celex/02024R1689-20260727"
     )
@@ -66,3 +74,35 @@ def test_invalid_source_lists_are_rejected(
 
     with pytest.raises(ValidationError, match=message):
         load_sources(path)
+
+
+PDF = """
+sources:
+  - slug: guide
+    kind: guidance
+    format: pdf
+    url: https://www.edpb.europa.eu/guide.pdf
+    title: A guide
+    short_title: Guide
+    version_date: 2024-01-01
+    official_url: https://www.edpb.europa.eu/guide
+    layout: {pages: "1-3", paragraphs: dot, paragraph_count: 10}
+"""
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.replace("format: pdf", "format: formex"),
+        lambda t: t.replace("kind: guidance", "kind: regulation"),
+        lambda t: t.replace("    url: https://www.edpb.europa.eu/guide.pdf\n", ""),
+        lambda t: t.replace("    layout:", "    celex: '32024R0001'\n    layout:"),
+    ],
+)
+def test_pdf_and_formex_fields_cannot_be_mixed(
+    tmp_path: Path, change: Callable[[str], str]
+) -> None:
+    load_sources(write(tmp_path, PDF))  # valid as written
+
+    with pytest.raises(ValidationError, match="source needs"):
+        load_sources(write(tmp_path, change(PDF)))

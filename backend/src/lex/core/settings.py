@@ -4,6 +4,7 @@ Secrets are never given defaults and are wrapped in ``SecretStr`` so they do not
 leak into logs or reprs. See ``.env.example`` for every variable.
 """
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
@@ -26,6 +27,13 @@ class Settings(BaseSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+
+    # Relative paths resolve against the working directory: the repo root locally, /app in
+    # the container.
+    models_config: Path = Path("config/models.yaml")
+    embedding_model: str = "bge-base-en-v1.5"
+    """A key under ``embeddings`` in the models config."""
+    model_cache_dir: Path = Path(".cache/models")
 
     @field_validator("database_url")
     @classmethod

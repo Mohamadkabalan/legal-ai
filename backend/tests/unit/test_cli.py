@@ -90,5 +90,34 @@ def test_fetch_downloads_into_the_data_directory(
     result = runner.invoke(cli.app, ["--data-dir", str(tmp_path), "fetch"])
 
     assert result.exit_code == 0, result.output
-    assert result.stdout.startswith("reg                    new         1 files  sha256 ")
+    assert result.stdout.split()[:4] == ["reg", "new", "1", "files"]
     assert (tmp_path / "snapshots" / "reg" / "act.xml").read_bytes() == ACT_XML
+
+
+def test_parse_sample_prints_units_with_their_pages(data_dir: Path) -> None:
+    args = [
+        "--data-dir",
+        str(data_dir),
+        "parse",
+        "ec-guidelines-ai-system-definition",
+        "--sample",
+        "3",
+    ]
+
+    result = runner.invoke(cli.app, args)
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert len(lines) == 6  # a header line and an excerpt per unit
+    assert all(line.lstrip().startswith("p. ") for line in lines[::2])
+    assert result.stdout == runner.invoke(cli.app, args).stdout  # the same sample every time
+
+
+def test_freeze_writes_the_corpus_hash(data_dir: Path, tmp_path: Path) -> None:
+    shutil.copytree(data_dir, tmp_path / "data")
+
+    result = runner.invoke(cli.app, ["--data-dir", str(tmp_path / "data"), "freeze"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("corpus sha256 ")
+    assert (tmp_path / "data" / "corpus-freeze.json").exists()
