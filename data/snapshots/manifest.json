@@ -1,0 +1,151 @@
+{
+  "ai-act": {
+    "celex": "02024R1689-20260727",
+    "source_url": "https://publications.europa.eu/resource/celex/02024R1689-20260727",
+    "resolved_url": "https://publications.europa.eu/resource/cellar/b1730fb2-8f1c-11f1-9262-01aa75ed71a1.0001.01/zip",
+    "retrieved_at": "2026-11-27T13:30:04Z",
+    "sha256": "0bfe05e09a61414fbd48eb4953c1d40e262e4a293995d611ab47b18224c63766",
+    "files": {
+      "CL2024R1689EN0010010.0001.doc.xml": {
+        "sha256": "6e9ad69c9dc5afabbe9705021c0617630ee65c949cc4f051a7f273abf97a449b",
+        "bytes": 1496
+      },
+      "CL2024R1689EN0010010.0001.xml": {
+        "sha256": "dfeac37ec03557cfe751427429c6314c11792f88bf654a381484e5c7239f7893",
+        "bytes": 530289
+      }
+    }
+  },
+  "ai-act-recitals": {
+    "celex": "32024R1689",
+    "source_url": "https://publications.europa.eu/resource/celex/32024R1689",
+    "resolved_url": "https://publications.europa.eu/resource/cellar/dc8116a1-3fe6-11ef-865a-01aa75ed71a1.0006.02/zip",
+    "retrieved_at": "2026-11-27T13:30:06Z",
+    "sha256": "df8dec3a69857d8afa60a6345bb467234c775db5e9bd539c2f4f5206522fc4b4",
+    "files": {
+      "L_202401689EN.000101.fmx.xml": {
+        "sha256": "3b94995b6a7d32cb9f66e8c3fe3a028027cd9160d973ab841e578db75169c6b7",
+        "bytes": 653873
+      },
+      "L_202401689EN.012401.fmx.xml": {
+        "sha256": "004550c476489ea8c045afcd5de680a9b4f8d3e85e8f885caca4fef86490c7cd",
+        "bytes": 9799
+      },
+      "L_202401689EN.012601.fmx.xml": {
+        "sha256": "6f34046edd14023a317be34477b160aca9f6562695123b7a0174ac7bfcc1f4a7",
+        "bytes": 2024
+      },
+      "L_202401689EN.012701.fmx.xml": {
+        "sha256": "0628d332c8aaadc485e676dddf694f2b400af8640e1ef87cc6f681ec28ac31fd",
+        "bytes": 9933
+      },
+      "L_202401689EN.013001.fmx.xml": {
+        "sha256": "9a73a229a1f08f57de017cad88881d267bc3a6558dfe9971c8c7ed2603dbd1f2",
+        "bytes": 7873
+      },
+      "L_202401689EN.013201.fmx.xml": {
+        "sha256": "36cac9116b0d11ec2cfc568a2c49c2323456ad7dbad1e1e4c6b6d637c5878cdc",
+        "bytes": 2653
+      },
+      "L_202401689EN.013301.fmx.xml": {
+        "sha256": "78aa7c0d30585bb7e0df2048d0491a7d1dc24ced8eeafaf13cfe2aa78d8b69bc",
+        "bytes": 1696
+      },
+      "L_202401689EN.013401.fmx.xml": {
+        "sha256": "097e966d975e4d4a56c8b4b52fe2d2cd1e44e92cb808db3ecc87fb372f6423bc",
+        "bytes": 10184
+      },
+      "L_202401689EN.013601.fmx.xml": {
+        "sha256": "ac9d5590b378d9b537df51b897fe05813f5394af87f54e0fd26531dffa1d76bc",
+        "bytes": 6334
+      },
+      "L_202401689EN.013801.fmx.xml": {
+        "sha256": "d9011fb93ffd18b72f4944702bd4a337ed6b1216126ccf7ebbb67e0a8465ec5b",
+        "bytes": 1994
+      },
+      "L_202401689EN.013901.fmx.xml": {
+        "sha256": "96242d73390003a6d2816ddbef931c921a8a3e2d47a104c8163e7ef19702cc1a",
+        "bytes": 8768
+      },
+      "L_202401689EN.014101.fmx.xml": {
+        "sha256": "1c7c1e2c6678a031f4dc04bc68aea5ca69d56fdef5ba93e911080e78bb87b5de",
+        "bytes": 4865
+      },
+      "L_202401689EN.014301.fmx.xml": {
+        "sha256": "ad3421579f5e3b1f1f637889f7c7b387cb514dd223452c4287e01d63c223a59d",
+        "bytes": 3049
+      },
+      "L_202401689EN.014401.fmx.xml": {
+        "sha256": "233a59d55bf046f79316f41f28eddad9a25144ae4ef1b08b9f0f22510987f6ee",
+        "bytes": 2719
+      },
+      "L_202401689EN.doc.fmx.xml": {
+        "sha256": "bde6e534b554e3316866e6f2dc42e5552d6ba243257bb3b0789f54f6207e7cdb",
+        "bytes": 4941
+      },
+      "L_202401689EN.toc.fmx.xml": {
+        "sha256": "eb25aec989b4523e3496e81fea4d803db6d631ca980c0402e11a9355ad9eff65",
+        "bytes": 1013
+      }
+    }
+  },
+  "ai-omnibus-recitals": {
+    "celex": "32026R1744",
+    "source_url": "https://publications.europa.eu/resource/celex/32026R1744",
+    "resolved_url": "https://publications.europa.eu/resource/cellar/b459c07f-86fb-11f1-bf5e-01aa75ed71a1.0006.02/zip",
+    "retrieved_at": "2026-11-27T13:30:07Z",
+    "sha256": "dd477c3c742591f526b42225c13445575df42f5b118174982fdd6f4809462a0b",
+    "files": {
+      "L_202601744EN.000101.fmx.xml": {
+        "sha256": "301232bf667c2a9dd61cfc28cab6be3facc665bb8adbf183aebd366334cfab1f",
+        "bytes": 186821
+      },
+      "L_202601744EN.003601.fmx.xml": {
+        "sha256": "02aceebd7e71daf1a099451869ec5946e5dd2fd199f1111b1b1def15a434f91e",
+        "bytes": 7032
+      },
+      "L_202601744EN.doc.fmx.xml": {
+        "sha256": "d1cb1db20b659eec151a7986f73c8eab69e274a2332c45a21e37ff91ac54e4f6",
+        "bytes": 1657
+      },
+      "L_202601744EN.toc.fmx.xml": {
+        "sha256": "bc763b15f85079eb9eed75cd8508b885223a13bc586250a285192ead7a491df2",
+        "bytes": 1010
+      }
+    }
+  },
+  "gdpr": {
+    "celex": "02016R0679-20160504",
+    "source_url": "https://publications.europa.eu/resource/celex/02016R0679-20160504",
+    "resolved_url": "https://publications.europa.eu/resource/cellar/5f2552c2-cc45-11e6-ad7c-01aa75ed71a1.0022.01/zip",
+    "retrieved_at": "2026-11-27T13:30:09Z",
+    "sha256": "da81729cf560c741b7df4dfa88f9c513a9ebab35994db025d4fca12b4c11a3db",
+    "files": {
+      "CL2016R0679EN0000020.0001.doc.xml": {
+        "sha256": "e0c46677bc013886ba60f434fa9b10993b1f767fff8e339e11f2dbaaf3f4a6c9",
+        "bytes": 1378
+      },
+      "CL2016R0679EN0000020.0001.xml": {
+        "sha256": "28524c5589d9c80dee357fe96498302b4fefb29b3cc9ada7dcad52c967e3f15c",
+        "bytes": 262201
+      }
+    }
+  },
+  "gdpr-recitals": {
+    "celex": "32016R0679",
+    "source_url": "https://publications.europa.eu/resource/celex/32016R0679",
+    "resolved_url": "https://publications.europa.eu/resource/cellar/3e485e15-11bd-11e6-ba9a-01aa75ed71a1.0006.02/zip",
+    "retrieved_at": "2026-11-27T13:30:10Z",
+    "sha256": "3971443cb928dbf830dc61a5c11a4bd7512e5140c8ca36d1919b5aeb95050a6e",
+    "files": {
+      "L_2016119EN.01000101.doc.xml": {
+        "sha256": "3c13d7d5dc2012e9a290575405639aba1d56cd09b47be6b3f8f4297c11c2af72",
+        "bytes": 1611
+      },
+      "L_2016119EN.01000101.xml": {
+        "sha256": "fce6e6ea8724e66a1c4f98c584cafdc9dfbae26aa83c44b43423b8c7f6aa0295",
+        "bytes": 428324
+      }
+    }
+  }
+}

@@ -1,0 +1,83 @@
+# The documents in the Lex corpus.
+#
+# `lex fetch` downloads each one from Cellar (the Publications Office repository behind
+# EUR-Lex) into data/snapshots/<slug>/ and records hashes in data/snapshots/manifest.json.
+# `lex ingest` reads only the snapshots. See docs/adr/0002-sources-formex-via-cellar.md.
+#
+# kind: regulation = articles and annexes; recitals = recitals only.
+# Articles come from the consolidated text (the law as it applies today). Consolidated
+# texts contain no recitals, so recitals come from the act as published in the OJ.
+# version_date: the consolidation date, or the OJ publication date for published acts.
+
+sources:
+  - slug: ai-act
+    kind: regulation
+    format: formex
+    celex: "02024R1689-20260727"
+    title: >-
+      Regulation (EU) 2024/1689 laying down harmonised rules on artificial intelligence
+      (Artificial Intelligence Act), consolidated text as amended by Regulation (EU) 2026/1744
+    short_title: AI Act
+    version_date: 2026-07-27
+    official_url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02024R1689-20260727
+
+  - slug: ai-act-recitals
+    kind: recitals
+    format: formex
+    celex: "32024R1689"
+    title: >-
+      Regulation (EU) 2024/1689 laying down harmonised rules on artificial intelligence
+      (Artificial Intelligence Act), recitals as published in the Official Journal
+    short_title: AI Act
+    version_date: 2024-07-12
+    official_url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689
+
+  - slug: ai-omnibus-recitals
+    kind: recitals
+    format: formex
+    celex: "32026R1744"
+    title: >-
+      Regulation (EU) 2026/1744 amending Regulations (EU) 2024/1689, (EU) 2018/1139 and
+      (EU) 2023/1230 as regards the simplification of the implementation of harmonised rules
+      on artificial intelligence (Digital Omnibus on AI), recitals
+    short_title: Digital Omnibus on AI
+    version_date: 2026-07-24
+    official_url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1744
+
+  - slug: gdpr
+    kind: regulation
+    format: formex
+    celex: "02016R0679-20160504"
+    title: >-
+      Regulation (EU) 2016/679 on the protection of natural persons with regard to the
+      processing of personal data and on the free movement of such data (General Data
+      Protection Regulation), consolidated text including corrigenda
+    short_title: GDPR
+    version_date: 2016-05-04
+    official_url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02016R0679-20160504
+
+  - slug: gdpr-recitals
+    kind: recitals
+    format: formex
+    celex: "32016R0679"
+    title: >-
+      Regulation (EU) 2016/679 (General Data Protection Regulation), recitals as published
+      in the Official Journal
+    short_title: GDPR
+    version_date: 2016-05-04
+    official_url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679
+    # The consolidated GDPR includes the 2018 corrigendum, but the OJ act does not. Of its
+    # corrections, only this one concerns a recital; the others are to articles.
+    corrections:
+      - ref: gdpr-recitals/rec-71
+        authority: Corrigendum, OJ L 127, 23.5.2018, p. 2 (CELEX 32016R0679R(02)), recital 71, sixth sentence
+        old: >-
+          rights of the data subject and that prevents, inter alia, discriminatory effects on
+          natural persons on the basis of racial or ethnic origin, political opinion, religion or
+          beliefs, trade union membership, genetic or health status or sexual orientation, or that
+          result in measures having such an effect.
+        new: >-
+          rights of the data subject, and prevent, inter alia, discriminatory effects on natural
+          persons on the basis of racial or ethnic origin, political opinion, religion or beliefs,
+          trade union membership, genetic or health status or sexual orientation, or processing
+          that results in measures having such an effect.

@@ -1,0 +1,43 @@
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+BACKEND := backend
+# Local commands read the repo-root .env (see .env.example).
+UV_ENV := uv run --env-file ../.env
+
+.PHONY: help up down logs dev migrate fetch test lint fmt
+
+help: ## List targets
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+
+.env:
+	@echo "Missing .env. Create it with: cp .env.example .env" >&2; exit 1
+
+up: ## Build and start the stack in Docker, waiting until healthy
+	docker compose up --build --detach --wait
+
+down: ## Stop the stack (keeps the database volume)
+	docker compose down
+
+logs: ## Follow container logs
+	docker compose logs --follow
+
+dev: .env ## Postgres in Docker, API locally with auto-reload and readable logs
+	docker compose up --detach --wait db
+	cd $(BACKEND) && $(UV_ENV) alembic upgrade head
+	cd $(BACKEND) && LEX_LOG_FORMAT=console $(UV_ENV) lex-api --reload
+
+migrate: .env ## Apply migrations to the local database
+	cd $(BACKEND) && $(UV_ENV) alembic upgrade head
+
+fetch: ## Download the source documents into data/snapshots/ and report what changed
+	uv run --project $(BACKEND) lex fetch
+
+test: ## Run unit and integration tests (integration tests need Docker)
+	cd $(BACKEND) && uv run pytest
+
+lint: ## Lint, check formatting and type-check
+	cd $(BACKEND) && uv run ruff check . && uv run ruff format --check . && uv run mypy
+
+fmt: ## Format and auto-fix lint issues
+	cd $(BACKEND) && uv run ruff format . && uv run ruff check --fix .

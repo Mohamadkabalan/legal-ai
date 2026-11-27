@@ -1,0 +1,4 @@
+# Source snapshots must stay byte-identical to what Cellar served (their sha256 hashes are
+# in data/snapshots/manifest.json), so git never converts their line endings. They are
+# also marked as generated, so GitHub collapses them in diffs.
+data/snapshots/*/*.xml -text linguist-generated

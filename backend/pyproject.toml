@@ -1,0 +1,97 @@
+[project]
+name = "lex"
+version = "0.1.0"
+description = "Compliance Q&A over EU regulations with exact, verifiable citations."
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "defusedxml>=0.7.1",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "structlog>=26.1.0",
+    "typer>=0.29.3",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+lex = "lex.cli:app"
+lex-api = "lex.api.server:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.17",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+    "testcontainers[postgres]>=4.15.0",
+    "types-defusedxml>=0.7.0.20260504",
+    "types-pyyaml>=6.0.12.20261122",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.3,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.13.3"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # isort
+    "B",            # bugbear
+    "UP",           # pyupgrade
+    "SIM",          # simplify
+    "C4",           # comprehensions
+    "RUF",          # ruff-specific
+    "ASYNC",        # async pitfalls
+    "S",            # bandit (security)
+    "PT",           # pytest style
+    "N",            # naming
+    "DTZ",          # timezone-aware datetimes
+    "T20",          # no print()
+    "ERA",          # no commented-out code
+    "PTH",          # pathlib
+    "FAST",         # FastAPI
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # assert is the point of tests
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "migrations"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs Docker (real Postgres via testcontainers)",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["lex"]
+branch = true
