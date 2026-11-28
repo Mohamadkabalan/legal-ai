@@ -37,9 +37,15 @@ class LocalReranker:
         )
 
     def score(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
-        # The models return a logit per pair; the sigmoid maps it to a probability-like score.
-        logits = self._model.rerank_pairs(list(pairs), batch_size=32)
-        return [1.0 / (1.0 + math.exp(-logit)) for logit in logits]
+        # A batch is padded to its longest pair, and chunk lengths vary threefold, so pairs
+        # are scored in small batches of similar length, then put back in order.
+        order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
+        logits = self._model.rerank_pairs([pairs[i] for i in order], batch_size=8)
+        scores = [0.0] * len(pairs)
+        for i, logit in zip(order, logits, strict=True):
+            # The models return a logit; the sigmoid maps it to a probability-like score.
+            scores[i] = 1.0 / (1.0 + math.exp(-logit))
+        return scores
 
 
 _WORD = re.compile(r"\w+")

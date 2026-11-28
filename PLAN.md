@@ -1,6 +1,6 @@
 # Lex: Implementation Plan
 
-**Status:** Phase 5 done on 2026-11-27 and awaiting review (not committed). Phases 0–4 are committed. Open questions Q1–Q10 (section 14) are still open. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phase 5 done on 2026-11-28 and awaiting review (not committed). Phases 0–4 are committed. Open questions Q1–Q11 (section 14) are still open; Q11 (reranking on CPU) is new. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
@@ -9,7 +9,7 @@
 | 2. Chunking, embeddings and incremental ingestion | Done; committed. Measured ingest in section 15 |
 | 3. Guidance documents and corpus freeze | Done; committed. Corpus frozen (`data/corpus-freeze.json`) |
 | 4. LLM provider layer | Done; committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
-| 5. Hybrid retrieval and reranking | Done locally; awaiting review. Not committed. Measured latency in section 15; the LLM rewrite was not measured (no key) |
+| 5. Hybrid retrieval and reranking | Done locally; awaiting review. Not committed. Measured latency in section 15: searches are fast, but reranking exceeds its 3 s budget on this machine (Q11); the LLM rewrite was not measured (no key) |
 | 6–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
@@ -391,7 +391,7 @@ Embedding is CPU-bound, so it runs in a worker thread (`asyncio.to_thread`) and 
   - **keyword**: top 50 by BM25 over the `english` lexemes of the query (any lexeme matches; IDF per chunk set), from the `keyword_terms` view
 - Both apply the same filters: `chunk_set`, regulations (`documents.regulation`: EDPB guidance belongs to the GDPR, Commission guidance to the AI Act), an article range on `article_no`, and unit kinds. Explicit references obey them too. The rewrite's `regulation_hint` becomes the regulation filter unless the caller set one.
 - **RRF**: `score(c) = Σ_lists 1/(k + rank_list(c))` with k = 60, computed in Python for clarity and testability, over the vector list, the keyword list and the explicit-reference list (the chunks covering each reference, closest to the query first, round robin across references). Equal scores go to the better best rank. Up to 3 chunks of explicit references are pinned first.
-- **Rerank:** the top 30 fused candidates per sub-query (pinned chunks included) are scored with the cross-encoder against that sub-query, using the sigmoid of the logit, in a single worker thread: a batch that timed out keeps running, so later batches queue behind it rather than compete with it, and a queued batch whose request already timed out is dropped. Results are then interleaved round-robin across sub-queries, so every part of a multi-part question keeps coverage. The final context is 8 chunks by default (config).
+- **Rerank:** the top 30 fused candidates per sub-query (pinned chunks included) are scored with the cross-encoder against that sub-query, using the sigmoid of the logit, in a single worker thread: a batch that timed out keeps running, so later batches queue behind it rather than compete with it, and a queued batch whose request already timed out is dropped. Pairs are scored in batches of 8 of similar length, so that short chunks are not padded to the longest one. Results are then interleaved round-robin across sub-queries, so every part of a multi-part question keeps coverage. The final context is 8 chunks by default (config).
 - **Degradation:**
   - Reranker error or timeout (3 s): use the fused order, emit `degraded=["rerank"]` in the SSE meta and the span, and log a warning.
   - One search arm fails (an error or its 2 s `statement_timeout`; a failing embedder fails the vector arm): use the other one. Explicit references failing leaves both searches. If every vector and keyword search fails, retrieval raises an error.
@@ -953,7 +953,7 @@ Using Sonnet 5.5 ($2 / $10) for judges and experiments would roughly halve the e
 | A synthetic dataset biases the metrics (lexical overlap, self-preference) | Inflated numbers | Paraphrase instruction, overlap report, human review, judge validation, an optional cross-family judge |
 | Small n gives wide CIs, so experiments may show no significant difference | Weak conclusions | Report CIs and paired deltas honestly; "no significant difference" is a legitimate finding |
 | LLM non-determinism (no temperature control) | Noisy gate, irreproducible numbers | Cache, measured variance, thresholds above the noise level, release cache for exact reproduction |
-| Cross-encoder latency on a small CPU VM | Slow answers | Rerank top-30 only, truncate passages, measure in Phase 5, MiniLM fallback, timeout plus degradation |
+| Cross-encoder latency on a small CPU VM | Slow answers | **Materialised in Phase 5**: on the development laptop, reranking 30 candidates took p50 35 s (bge-reranker-base) and 8.8 s (MiniLM-L-12), so the 3 s timeout always falls back to the fused order (section 15). Length-sorted batches, a single rerank worker, the timeout plus degradation are in place; the choice of reranker, candidate count and hardware is Q11 |
 | Always-on thinking on Opus 5.5 inflates time to first token | Sluggish UX | Effort per role is configurable; the first token is measured; sources stream before generation starts |
 | PDF parsing quality for guidance | Bad chunks or refs | A small curated set, per-document paragraph-count checks, your spot checks |
 | Cost overruns (evals, CI, demo abuse) | Money | Cache, `--max-cost-usd`, the hard daily cap with reservations, the Console workspace limit, per-IP limits |
@@ -978,6 +978,7 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 8. **Licence** for the repo. Default: MIT (Apache-2.0 is the alternative).
 9. **Second provider.** Will you provide an OpenAI key for the smoke test and the optional cross-family judge check? If not, the OpenAI provider is tested with mocks only, as it is so far.
 10. **Committing source snapshots** to the repo (the EU texts measure 2.15 MB; the guidance PDFs come in Phase 3, with attribution). Default: yes, for reproducibility. Phase 1 applied this default.
+11. **Reranking on CPU** (new in Phase 5; cheap to change, but it decides answer latency and possibly hosting). Measured on the development laptop (section 15): reranking 30 candidates takes p50 35 s with `bge-reranker-base` and 8.8 s with MiniLM-L-12, so with the planned 3 s timeout reranking never completes. Options: (a) keep reranking in the design and choose after Phase 6 measures what it adds to retrieval (my recommendation); then (b) MiniLM with fewer candidates on a dedicated-vCPU VM, (c) a hosted reranker (a second API key, which the brief rules out; PLAN-4), or (d) no reranker, if it adds little. Until then the planned default stays (bge-reranker-base, 30 candidates, 3 s), and every search on this machine reports `degraded: rerank`.
 
 ---
 
@@ -1064,6 +1065,19 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 - **The glossary expands keyword queries only**, and adds British forms of American spellings.
 - **`lex search`** shows the plan, the stage timings and how each stage ranked the results; **`lex search-bench`** (`make search-bench`) times each stage over a file of questions. The 50 sample questions in `evals/datasets/latency-queries.txt` were written by hand for this measurement and are not part of the golden dataset.
 - **The integration test uses the committed GDPR and AI Act snapshots** (articles and recitals) with the fake embedder and a word-overlap reranker, as the fixture corpus: 11 known questions retrieve their expected unit in the top 8, and the filters, the reference resolver and BM25 are checked against Postgres.
+- **Rerank pairs are scored in length-sorted batches of 8** instead of one batch padded to the longest pair; the scores are identical, and an A/B on the same 30 chunks in one process was faster for both models (run 5 below uses it; runs 1 to 4 predate it).
+- **Measured retrieval latency** (2026-11-27 and 28; `docker compose exec -T api lex search-bench evals/datasets/latency-queries.txt --no-rewrite`, with the extra flags shown; `make search-bench ARGS=--no-rewrite` is run 1). 50 questions after one warm-up, `structural-v1`, hybrid, in the api container on the development laptop (i7-10510U, 8 threads), which other projects' containers were also loading: load average 6 to 17 during the runs. **The rewrite was not measured**: there is no API key on this machine. Milliseconds, p50 / p95:
+
+  | Run | Flags | Searches (concurrent) | Rerank | Total | Degraded |
+  |---|---|---|---|---|---|
+  | 1. Default: bge-reranker-base, 30 candidates, 3 s timeout | (none) | 682 / 1,652 | 3,005 / 3,024 (timed out) | 3,719 / 4,697 | rerank 50 of 50 |
+  | 2. bge-reranker-base, timeout lifted | `--rerank-timeout 120` | 207 / 648 | 35,444 / 46,442 | 35,761 / 46,778 | none |
+  | 3. MiniLM-L-12, 3 s timeout | `-e LEX_RERANKER_MODEL=ms-marco-minilm-l-12-v2` | 450 / 957 | 3,004 / 3,020 (timed out) | 3,470 / 3,995 | rerank 50 of 50 |
+  | 4. MiniLM-L-12, 15 candidates, 3 s timeout | as 3, plus `--rerank-top 15` | 386 / 781 | 3,003 / 3,012 (timed out) | 3,406 / 3,811 | rerank 49 of 50 |
+  | 5. MiniLM-L-12, timeout lifted, length-sorted batches | as 3, plus `--rerank-timeout 120` | 342 / 598 | 8,796 / 15,307 | 9,110 / 15,966 | none |
+
+  Stages within the searches in run 2 (no reranking running in the background): embed 158 / 545, vector 50 / 131, keyword 64 / 214, explicit references 71 / 107 (6 of the 50 questions have one), and then fetching the candidates 9 / 21. In runs 1, 3 and 4 the search stages are slower because a timed-out rerank batch keeps the CPU busy. **Conclusion: on this machine, no local cross-encoder reranks 30 candidates within 3 s**; with the default configuration, reranking always times out and the fused order is used. The default is unchanged until you decide (section 14, Q11). Evals must measure reranking with its timeout lifted (Phase 6), so that its effect on quality is measured apart from its latency.
+
 
 **Tracked issues.** Any code TODO must reference one of these IDs.
 

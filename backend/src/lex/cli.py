@@ -361,6 +361,9 @@ def search_bench(
     rerank_timeout: Annotated[
         float, typer.Option(help="Seconds before reranking gives up; raise it to time the model.")
     ] = _DEFAULTS.rerank_timeout_s,
+    rerank_top: Annotated[
+        int, typer.Option(help="Fused candidates reranked per sub-query.")
+    ] = _DEFAULTS.rerank_top,
 ) -> None:
     """Retrieve for every question in a file, one at a time, and print stage latencies.
 
@@ -377,6 +380,7 @@ def search_bench(
             mode=mode,
             chunk_set=chunk_set,
             rerank_timeout_s=rerank_timeout,
+            rerank_top=rerank_top,
         )
         settings = Settings()
         load = os.getloadavg()[0]
@@ -384,7 +388,9 @@ def search_bench(
     rewriting = f"rewrite on ({settings.llm_provider})" if rewrite else "rewrite off"
     reranking = "rerank off"
     if rerank:
-        reranking = f"rerank {settings.reranker_model} (timeout {rerank_timeout:g} s)"
+        reranking = (
+            f"rerank top {rerank_top} with {settings.reranker_model} (timeout {rerank_timeout:g} s)"
+        )
     typer.echo(
         f"{len(questions)} questions after 1 warm-up; {chunk_set}, {mode}, {rewriting}, "
         f"{reranking}\n{os.cpu_count()} CPUs, load average {load:.1f} at the start\n"

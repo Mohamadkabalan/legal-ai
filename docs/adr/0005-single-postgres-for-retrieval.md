@@ -34,7 +34,9 @@ keyword search.
   head of the context.
 - **Reranking** is a local cross-encoder (ADR-0003) on the top 30 fused candidates per
   sub-query, in a single worker thread, under a 3-second timeout; on timeout or error the
-  fused order stands and the result says `degraded: rerank`.
+  fused order stands and the result says `degraded: rerank`. Pairs are scored in batches
+  of 8 of similar length, because a batch is padded to its longest pair and chunk lengths
+  vary threefold (structural chunks: median 134 tokens, maximum 400).
 
 ## Why BM25 instead of ts_rank_cd
 
@@ -50,9 +52,9 @@ Checked on the full corpus on 2026-11-27 (psql against the development database)
   Art. 35(5) GDPR; for "systemic risk threshold floating point operations",
   Art. 51(2) AI Act and recitals 111 and 112.
 - Computing term frequencies by unnesting each candidate's tsvector at query time was
-  slow (150 to 660 ms per query in a prototype: frequent lexemes make most chunks
-  candidates); reading them from the materialized view is what `keyword` measures in
-  `lex search-bench` (PLAN.md, section 15).
+  slow in a prototype, because frequent lexemes make most chunks candidates; reading them
+  from the materialized view is what `keyword` measures in `lex search-bench` (PLAN.md,
+  section 15).
 
 ## Alternatives considered
 
@@ -66,6 +68,11 @@ Checked on the full corpus on 2026-11-27 (psql against the development database)
 - **Fusion in SQL**: possible, but harder to read and to unit-test than 15 lines of Python.
 
 ## Consequences
+
+- On the development laptop, the searches take p50 207 ms and p95 648 ms together, but
+  reranking 30 candidates takes far longer than its 3-second budget with either local
+  model (PLAN.md, section 15). The reranker, its candidate count and the hardware are an
+  open question (PLAN.md, Q11); the timeout keeps answers coming meanwhile.
 
 - One `REFRESH ... CONCURRENTLY` of the term views per ingest run, a few seconds for the
   corpus; searches keep reading the old views meanwhile. Between a document's commit and
