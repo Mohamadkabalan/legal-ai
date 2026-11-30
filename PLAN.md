@@ -1,6 +1,6 @@
 # Lex: Implementation Plan
 
-**Status:** Phase 5 done on 2026-11-28 and awaiting review (not committed). Phases 0–4 are committed. Open questions Q1–Q11 (section 14) are still open; Q11 (reranking on CPU) is new. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phase 6 code done on 2026-11-28 and awaiting review (not committed); the golden dataset itself is not generated yet (no API key on the development machine, and the eval budget, Q3, is not approved). Phases 0–5 are committed. Open questions Q1–Q11 (section 14) are still open; Q11 (reranking on CPU) is new. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
@@ -9,8 +9,9 @@
 | 2. Chunking, embeddings and incremental ingestion | Done; committed. Measured ingest in section 15 |
 | 3. Guidance documents and corpus freeze | Done; committed. Corpus frozen (`data/corpus-freeze.json`) |
 | 4. LLM provider layer | Done; committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
-| 5. Hybrid retrieval and reranking | Done locally; awaiting review. Not committed. Measured latency in section 15: searches are fast, but reranking exceeds its 3 s budget on this machine (Q11); the LLM rewrite was not measured (no key) |
-| 6–13 | Not started |
+| 5. Hybrid retrieval and reranking | Done; committed. Measured latency in section 15: searches are fast, but reranking exceeds its 3 s budget on this machine (Q11); the LLM rewrite was not measured (no key) |
+| 6. Golden dataset and retrieval evals | Code done locally; awaiting review. Not committed. `lex-eval` generate, validate, status, review and retrieval are built and tested (unit tests with a scripted generator on the real corpus; the retrieval integration test is written but not yet run, because Docker was not running). **Not done:** generating `golden.yaml` (needs your key and the Q3 budget) and the first, provisional retrieval report (needs the dataset and the stack) |
+| 7–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
 
@@ -481,12 +482,13 @@ Caddy routes `/api/*` to the API (stripping the prefix) and everything else to N
 | `ambiguous` | 10 | Several plausible readings; the reference answer covers them or states its assumption |
 | `follow_up` | 10 | Two turns: a prior exchange plus an elliptical follow-up ("and what are the exceptions?") |
 
-**Item schema** (validated by Pydantic):
+**Item schema** (validated by Pydantic). *Changed in Phase 6:* the file is a mapping `{format: 1, corpus_sha256, items}`, so a dataset is tied to the frozen corpus it was generated from, and items gained `unanswerable_kind`:
 
 ```yaml
-- id: gdpr-erasure-001
+- id: single-article-007           # {category}-{nnn}
   split: test                      # dev | test
   category: single_article
+  unanswerable_kind: null          # unanswerable only: false_premise | other_jurisdiction | unrelated_law | out_of_scope | prompt_injection
   history: []                      # follow_up only: [{role, content}, ...]
   question: "A customer wants us to delete everything we hold on them. Do we have to, and are there exceptions?"
   answerable: true
@@ -521,7 +523,7 @@ Caddy routes `/api/*` to the API (stripping the prefix) and everything else to N
 **Known biases and their mitigations** (documented in `docs/EVALS.md`):
 - *Lexical overlap.* Questions generated from a chunk tend to reuse its vocabulary, which favours keyword search. Mitigations: the paraphrase instruction, and a report of question-to-gold-chunk token overlap next to roughly 10 questions you write yourself (optional but recommended).
 - *Self-preference.* The same model family generates, answers and judges. Mitigations: human validation of the judge (section 8.7), plus an optional sensitivity check with an OpenAI judge if a second key is available.
-- *Small n.* About 64 answerable test items give wide CIs. Every number is reported with its CI, and the docs avoid claiming differences that the CI doesn't support.
+- *Small n.* 67 answerable test items (80 test items minus 13 unanswerable) give wide CIs. Every number is reported with its CI, and the docs avoid claiming differences that the CI doesn't support.
 
 ### 8.3 Matching rule: chunk vs expected source
 
@@ -570,7 +572,7 @@ Faithfulness and correctness exclude refused items, and refusal metrics cover th
 
 ### 8.8 Harness mechanics (`make eval`)
 
-- `lex-eval run --dataset golden --split test --config evals/configs/default.yaml` calls the **same pipeline function the API uses**, in-process, with injected config. An integration test checks that the API and the in-process path emit equivalent events.
+- `lex-eval run --dataset golden --split test --config evals/configs/default.yaml` (Phase 9; Phase 6 built `lex-eval retrieval`, the retrieval-only run behind `make eval-retrieval`) calls the **same pipeline function the API uses**, in-process, with injected config. An integration test checks that the API and the in-process path emit equivalent events.
 - **LLM cache:** a decorator around `LLMProvider` backed by SQLite (`.cache/lex/llm.sqlite`), keyed by sha256 of the canonical request (provider, model, effort, system prompt, messages, schema, prompt version).
   - Each cached record keeps the original usage, cost and latency.
   - Reports show **spend for this run** and **cost per query as if uncached**.
@@ -726,11 +728,11 @@ These jobs run on every PR and on main:
 │   │   ├── llm/         # LLMProvider protocol, anthropic, openai, pricing, spend ledger, cache, fake
 │   │   ├── generation/  # prompts, citation stream parser, answer pipeline, memory
 │   │   ├── api/         # app factory, routes, sse, rate limiting, middleware
-│   │   ├── evals/       # dataset schema, generate, review, run, metrics, judges, label, agreement, gate, reports
-│   │   └── cli.py       # `lex` and `lex-eval` entry points
+│   │   ├── evals/       # dataset, corpus, seeds, generate, review, retrieval, metrics, report, budget, config, cli (`lex-eval`); later judges, label, agreement, gate
+│   │   └── cli.py       # the `lex` entry point
 │   └── tests/{unit, integration, fixtures}
 ├── frontend/                   # Next.js app, Dockerfile
-├── evals/{datasets, configs, rubrics, labels, baselines, reports, gate.yaml}
+├── evals/{datasets (+ seeds/), configs, rubrics, labels, baselines, reports, gate.yaml}
 └── docs/{EVALS.md, EXPERIMENTS.md, DEPLOY.md, adr/}
 ```
 
@@ -1077,6 +1079,24 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
   | 5. MiniLM-L-12, timeout lifted, length-sorted batches | as 3, plus `--rerank-timeout 120` | 342 / 598 | 8,796 / 15,307 | 9,110 / 15,966 | none |
 
   Stages within the searches in run 2 (no reranking running in the background): embed 158 / 545, vector 50 / 131, keyword 64 / 214, explicit references 71 / 107 (6 of the 50 questions have one), and then fetching the candidates 9 / 21. In runs 1, 3 and 4 the search stages are slower because a timed-out rerank batch keeps the CPU busy. **Conclusion: on this machine, no local cross-encoder reranks 30 candidates within 3 s**; with the default configuration, reranking always times out and the fused order is used. The default is unchanged until you decide (section 14, Q11). Evals must measure reranking with its timeout lifted (Phase 6), so that its effect on quality is measured apart from its latency.
+
+
+**Decisions made during Phase 6:**
+- **`lex-eval` has its own module** (`lex/evals/cli.py`, entry point `lex-eval`) rather than sharing `lex/cli.py`, which is already long. It runs on the host from the repo root (`uv run --project backend lex-eval`, as the Make targets do), not in the api container, so the dataset, the reports and the LLM cache (`.cache/lex/llm.sqlite`) are written to the working tree; the container mounts `evals/` read-only. The host reuses the models already downloaded to `.cache/models/`.
+- **The dataset file records its corpus.** `golden.yaml` is a mapping `{format: 1, corpus_sha256, items}`; `validate` and `retrieval` refuse a dataset whose corpus hash differs from `data/corpus-freeze.json`, and every `lex-eval` command refuses a corpus that no longer matches its freeze. **The Q1 and Q2 defaults become expensive to change once the dataset is generated.**
+- **`unanswerable_kind`** is a field of each item (not a tag), because the quota of 4 injections, the split's strata and the injection metric of Phase 9 all need it.
+- **The matching rule reads `chunks.refs`**, which ingestion computes with the rule of section 8.3 (`UnitIndex.covered_refs`), instead of recomputing overlaps from offsets: one implementation of the rule, so scoring cannot disagree with chunking. Article level truncates refs to their `art-`, `annex-`, `rec-` or guidance `para-` segment; guidance sections stay whole; groups that become identical count once.
+- **Expected refs must be units the generator was shown**, which is stricter than "exists in the corpus": a ref outside the seed text comes from the model's memory and cannot be checked. Such drafts are rejected and listed in the generation report.
+- **Seeds** (`lex/evals/seeds.py`, fixed seed 0): articles alternate between the AI Act and the GDPR and go round their chapters, skipping articles that amend other acts, schedule reviews or run the legislative machinery (headings starting "Amendment", "Entry into force", "Repeal", "Committee procedure", "Exercise of the delegation", "Review", "Evaluation and review", "Commission reports"). A unit over 8,000 characters is replaced by one of its shallowest paragraphs of 300 to 8,000 characters. Multi-article items start with 14 curated pairs (`evals/datasets/seeds/multi-article-pairs.yaml`; AI Act Art. 5 is 13,253 characters, so Art. 5(1) is used) and are completed from cross-references in the articles' text. Recitals and guidance are allocated by document size (recitals 9 / 8 / 2; guidance 9 prohibited practices, 3 each for the EDPB opinion, the EDPB guidelines and GPAI, 1 for the AI system definition), with guidance seeds of up to 3 consecutive paragraphs of one section.
+- **Candidates:** `--oversample 1.25` gives 152 candidates from 132 calls: 127 item calls and 5 unanswerable batches of 5 (false premise, other jurisdiction, unrelated law, out of scope, prompt injection). Selection keeps each category's first candidates in seed order; unanswerable items take 4 injections and share the other 16 among the other kinds in turn.
+- **The split is deterministic**, not random: within each category, items are ordered by stratum (the seed's document, or the unanswerable kind) and dev takes evenly spaced positions. Dev counts per category, by largest remainder: 10, 7, 5, 5, 7, 3, 3 (40 in all).
+- **Near-duplicates** are compared on document embeddings (no query instruction) of the question, with a follow-up's first question prepended, since bare follow-ups ("and the exceptions?") all look alike.
+- **The generator prompts** (`gen-v1`) are in `lex/evals/generate.py`. The unanswerable prompt is given the corpus's numbering (Articles 1 to 113 and the inserted 4a, 60a, 75a–75d; Annexes I to XIV; GDPR Articles 1 to 99; the recital counts), computed from the parsed corpus, so that false premises really are false.
+- **The run budget** (`--max-cost-usd`) is an in-memory `SpendLedger` with the same worst-case reservations as the daily cap. Computed for the 132 planned calls: each reserves $1.69 to $1.88 (32,000 output tokens on Opus 5.5, plus the `claude-opus-5` fallback), so 4 in flight hold about $7.50 of the $25 default. The prompts average about 6,100 characters (19,500 at most). *Planning estimate* of the actual cost: $5–15, mostly depending on how many thinking tokens effort `high` uses.
+- **`ModelSettings`** (the LLM settings plus the local models) was split out of `Settings`, so `lex-eval generate` needs no database URL.
+- **Retrieval eval:** `lex-eval retrieval` (`make eval-retrieval`) now; the full `lex-eval run` comes with the answer pipeline in Phase 9. Unanswerable items are skipped; an answerable item the rewrite judges out of scope retrieves nothing, scores 0 and is counted in the report. `evals/configs/default.yaml` lifts the rerank timeout to 600 s, as Phase 5 concluded, so the reranker's effect on quality is measured apart from its latency (Q11 stays open until that report exists).
+- **numpy and rich are explicit dependencies** (both were already installed through fastembed and typer): numpy for the bootstrap, rich for the terminal table.
+- **The development venv** had script shebangs pointing to the repo's old path (`/home/hp-unix/projects/legal-ai`), so `uv run mypy` and `uv run pytest` failed to start; `uv sync --reinstall` fixed it. Nothing in the repo changed.
 
 
 **Tracked issues.** Any code TODO must reference one of these IDs.

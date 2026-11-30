@@ -35,7 +35,18 @@ class LLMSettings(BaseSettings):
     """SDK retries with exponential backoff on connection errors, 408, 409, 429 and 5xx."""
 
 
-class Settings(LLMSettings):
+class ModelSettings(LLMSettings):
+    """The LLM settings plus the local models, for tools that need no database, such as
+    ``lex-eval generate``."""
+
+    embedding_model: str = "bge-base-en-v1.5"
+    """A key under ``embeddings`` in the models config."""
+    reranker_model: str = "bge-reranker-base"
+    """A key under ``rerankers`` in the models config."""
+    model_cache_dir: Path = Path(".cache/models")
+
+
+class Settings(ModelSettings):
     environment: Literal["dev", "test", "prod"] = "dev"
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
@@ -46,12 +57,6 @@ class Settings(LLMSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
-
-    embedding_model: str = "bge-base-en-v1.5"
-    """A key under ``embeddings`` in the models config."""
-    reranker_model: str = "bge-reranker-base"
-    """A key under ``rerankers`` in the models config."""
-    model_cache_dir: Path = Path(".cache/models")
 
     @field_validator("database_url")
     @classmethod

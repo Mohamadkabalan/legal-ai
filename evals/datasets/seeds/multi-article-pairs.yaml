@@ -1,0 +1,36 @@
+# Curated pairs of provisions for multi_article items of the golden dataset (PLAN.md,
+# section 8.2). `lex-eval generate` seeds the first multi_article items with these pairs,
+# then fills the quota from cross-references found in the articles' text.
+#
+# Each pair needs both provisions for a complete answer. Refs are units of the frozen
+# corpus; a unit longer than 8,000 characters is named by its paragraph instead.
+
+pairs:
+  - refs: [gdpr/art-22, ai-act/art-86]
+    topic: decisions based on AI output; the GDPR right not to be subject to solely automated decisions and the AI Act right to an explanation
+  - refs: [gdpr/art-35, ai-act/art-26/par-9]
+    topic: a deployer's data protection impact assessment, using the information the provider of a high-risk AI system supplies
+  - refs: [gdpr/art-35, ai-act/art-27]
+    topic: the fundamental rights impact assessment next to the data protection impact assessment
+  - refs: [gdpr/art-9, ai-act/art-4a]
+    topic: processing special categories of personal data to detect and correct bias
+  - refs: [gdpr/art-13, ai-act/art-50]
+    topic: telling people they interact with an AI system, next to the GDPR information duties
+  - refs: [gdpr/art-6/par-4, ai-act/art-59]
+    topic: further processing of personal data in an AI regulatory sandbox
+  - refs: [gdpr/art-22, ai-act/art-14]
+    topic: human oversight of a high-risk AI system and decisions based solely on automated processing
+  - refs: [gdpr/art-14, ai-act/art-26/par-11]
+    topic: informing people that a high-risk AI system is used to make decisions about them
+  - refs: [ai-act/art-6, ai-act/annex-iii]
+    topic: classifying an AI system as high-risk through the Annex III use cases
+  - refs: [ai-act/art-53, ai-act/art-55]
+    topic: obligations of providers of general-purpose AI models, with and without systemic risk
+  - refs: [gdpr/art-33, gdpr/art-34]
+    topic: notifying a personal data breach to the authority and to the people affected
+  - refs: [gdpr/art-28, gdpr/art-32]
+    topic: what a controller must require from a processor, and the security of processing
+  - refs: [ai-act/art-5/par-1, ai-act/art-99]
+    topic: prohibited AI practices and the fines for breaching the prohibitions
+  - refs: [gdpr/art-44, gdpr/art-46]
+    topic: transferring personal data outside the EU with appropriate safeguards

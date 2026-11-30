@@ -12,12 +12,14 @@ dependencies = [
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
+    "numpy>=2.5.5",
     "openai>=3.60.0",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "pypdfium2>=5.15.2",
     "pyyaml>=6.0.4",
+    "rich>=15.0.0",
     "sqlalchemy[asyncio]>=2.1.9",
     "structlog>=26.1.0",
     "typer>=0.29.3",
@@ -26,6 +28,7 @@ dependencies = [
 
 [project.scripts]
 lex = "lex.cli:app"
+lex-eval = "lex.evals.cli:app"
 lex-api = "lex.api.server:main"
 
 [dependency-groups]
@@ -77,6 +80,8 @@ select = [
 # The search queries are constant strings joined with a constant filter clause; every value
 # is a bound parameter. S608 flags any such concatenation.
 "src/lex/retrieval/store.py" = ["S608"]
+# Seed sampling for the eval dataset is meant to be reproducible, not secure.
+"src/lex/evals/seeds.py" = ["S311"]
 "tests/**" = [
     "S101",    # assert is the point of tests
     "RUF001",  # test data quotes legal text, typographic quotation marks included

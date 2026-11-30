@@ -1,0 +1,10 @@
+# The default eval config: the retrieval settings Lex runs with (RetrievalConfig defaults,
+# PLAN.md section 6.2), with one exception. Reranking may take as long as it needs, so
+# that the evals measure what the reranker does to quality apart from its latency: on the
+# development laptop it takes far longer than the live 3 s timeout (PLAN.md, section 14,
+# Q11), and with that timeout every search would fall back to the fused order.
+name: default
+description: Hybrid search, LLM rewrite, glossary, reference pinning and bge-reranker-base.
+reranker_model: bge-reranker-base
+retrieval:
+  rerank_timeout_s: 600
