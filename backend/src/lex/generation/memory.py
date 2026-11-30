@@ -14,10 +14,11 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -114,6 +115,26 @@ class PostgresConversationStore:
         while turns and turns[0].role != "user":
             turns.pop(0)
         return turns
+
+    async def question_count(self, conversation_id: uuid.UUID) -> int:
+        async with self._engine.connect() as conn:
+            count = await conn.scalar(
+                select(func.count())
+                .select_from(ChatMessage)
+                .where(ChatMessage.conversation_id == conversation_id, ChatMessage.role == "user")
+            )
+        return int(count or 0)
+
+    async def delete_idle(self, days: int) -> int:
+        """Delete conversations idle for more than ``days`` days, with their messages and
+        feedback (data minimisation, PLAN.md section 4). Returns how many were deleted."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                delete(Conversation)
+                .where(Conversation.last_active_at < func.now() - timedelta(days=days))
+                .returning(Conversation.id)
+            )
+            return len(result.all())
 
     async def add_question(self, conversation_id: uuid.UUID, question: str) -> None:
         async with self._engine.begin() as conn:

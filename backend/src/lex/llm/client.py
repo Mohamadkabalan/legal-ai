@@ -10,7 +10,10 @@ Around any provider it adds, in this order:
 4. one restart of a stream that broke after it opened but before any text arrived.
    Earlier failures were already retried by the SDK; later ones would duplicate text.
 
-Every call logs one ``llm.call`` line with its tokens, cost and latency.
+Every call logs one ``llm.call`` line with its tokens, cost and latency, and has a span
+(``lex.<role>``) with OpenInference attributes; the provider SDK's own span nests under it.
+A span is made current only around the awaits that reach the provider, never across a
+``yield``, so a stream's span cannot leak into its consumer's context.
 """
 
 import asyncio
@@ -20,9 +23,14 @@ from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
 import structlog
+from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
+from opentelemetry import trace
+from opentelemetry.trace import Span, StatusCode
+from opentelemetry.util.types import AttributeValue
 from pydantic import BaseModel
 
 from lex.core.models_config import RoleConfig
+from lex.core.telemetry import tracer
 from lex.llm.base import LLMProvider
 from lex.llm.cache import LLMCache, cache_key
 from lex.llm.errors import LLMError, LLMTimeoutError, ProviderError
@@ -34,7 +42,9 @@ logger = structlog.get_logger(__name__)
 
 
 class _Meter:
-    completion: Completion | None = None
+    def __init__(self, span: Span) -> None:
+        self.span = span
+        self.completion: Completion | None = None
 
 
 class LLMClient:
@@ -44,10 +54,14 @@ class LLMClient:
         *,
         ledger: SpendLedger | None = None,
         cache: LLMCache | None = None,
+        trace_content: bool = False,
     ) -> None:
         self.provider = provider
         self._ledger = ledger
         self._cache = cache
+        self._trace_content = trace_content
+        """Put prompts and answers on the spans (off by default: they may hold personal
+        data)."""
 
     async def aclose(self) -> None:
         await self.provider.aclose()
@@ -64,7 +78,8 @@ class LLMClient:
         async with self._metered(request, role, schema_json) as meter:
             try:
                 async with asyncio.timeout(role.timeout_s):
-                    result = await self.provider.structured(request, schema)
+                    with trace.use_span(meter.span):
+                        result = await self.provider.structured(request, schema)
             except TimeoutError as error:
                 raise LLMTimeoutError(
                     f"{request.role} call took longer than {role.timeout_s} s", attempts=None
@@ -97,7 +112,8 @@ class LLMClient:
                                 async with asyncio.timeout_at(
                                     deadline if emitted else first_token_by
                                 ):
-                                    event = await anext(events)
+                                    with trace.use_span(meter.span):
+                                        event = await anext(events)
                             except StopAsyncIteration:
                                 break
                             except TimeoutError as error:
@@ -131,24 +147,36 @@ class LLMClient:
     ) -> AsyncIterator[_Meter]:
         """Reserve before the call, settle and log after it, whatever happens."""
         prices = self.provider.prices
+        span = tracer.start_span(
+            f"lex.{request.role}", attributes=self._request_attributes(request)
+        )
         reservation = None
         if self._ledger is not None:
             models = (role.model, *self.provider.config.fallbacks)
             bound = input_token_bound(request, schema_json)
-            reservation = await self._ledger.reserve(
-                request_id=structlog.contextvars.get_contextvars().get("request_id"),
-                purpose=request.role,
-                provider=self.provider.name,
-                model=role.model,
-                amount_usd=worst_case_usd(prices, models, bound, role.max_tokens),
-            )
-        meter = _Meter()
+            try:
+                reservation = await self._ledger.reserve(
+                    request_id=structlog.contextvars.get_contextvars().get("request_id"),
+                    purpose=request.role,
+                    provider=self.provider.name,
+                    model=role.model,
+                    amount_usd=worst_case_usd(prices, models, bound, role.max_tokens),
+                )
+            except LLMError as error:
+                span.set_attribute("error.type", error.code)
+                span.set_status(StatusCode.ERROR, error.code)
+                span.end()
+                raise
+        meter = _Meter(span)
         try:
             yield meter
         except BaseException as error:
             attempts = error.attempts if isinstance(error, LLMError) else None
             code = error.code if isinstance(error, LLMError) else type(error).__name__
             cost = None if attempts is None else cost_usd(prices, attempts)
+            span.set_attribute("error.type", code)
+            span.set_status(StatusCode.ERROR, code)
+            span.end()
             logger.warning(
                 "llm.call",
                 role=request.role,
@@ -165,7 +193,10 @@ class LLMClient:
             raise
         completion = meter.completion
         if completion is None:  # the caller sets it before leaving the block
+            span.end()
             raise AssertionError("metered call finished without a completion")
+        span.set_attributes(self._completion_attributes(completion))
+        span.end()
         self._log(request, completion)
         if reservation is not None and self._ledger is not None:
             settlement = Settlement(
@@ -202,8 +233,49 @@ class LLMClient:
         completion = Completion.model_validate(payload["completion"]).model_copy(
             update={"cached": True}
         )
+        with tracer.start_as_current_span(
+            f"lex.{request.role}", attributes=self._request_attributes(request)
+        ) as span:
+            span.set_attributes(self._completion_attributes(completion))
         self._log(request, completion)
         return completion, payload
+
+    def _request_attributes(self, request: LLMRequest) -> dict[str, AttributeValue]:
+        """OpenInference attributes of an LLM span, known before the call."""
+        role = self.provider.config.roles[request.role]
+        attributes: dict[str, AttributeValue] = {
+            SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+            SpanAttributes.LLM_PROVIDER: self.provider.name,
+            SpanAttributes.LLM_MODEL_NAME: role.model,
+            SpanAttributes.LLM_PROMPT_TEMPLATE_VERSION: request.prompt_version,
+            "lex.llm.role": request.role,
+            "lex.llm.effort": role.effort,
+        }
+        if self._trace_content:
+            attributes[SpanAttributes.INPUT_VALUE] = json.dumps(
+                {"system": request.system, "messages": [m.model_dump() for m in request.messages]}
+            )
+            attributes[SpanAttributes.INPUT_MIME_TYPE] = "application/json"
+        return attributes
+
+    def _completion_attributes(self, completion: Completion) -> dict[str, AttributeValue]:
+        """Token counts, cost and the serving model, once the call is done."""
+        usage = completion.usage
+        prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+        attributes: dict[str, AttributeValue] = {
+            SpanAttributes.LLM_RESPONSE_MODEL_NAME: completion.model,
+            SpanAttributes.LLM_TOKEN_COUNT_PROMPT: prompt,
+            SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: usage.cache_read_tokens,
+            SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: usage.cache_write_tokens,
+            SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: usage.output_tokens,
+            SpanAttributes.LLM_TOKEN_COUNT_TOTAL: prompt + usage.output_tokens,
+            SpanAttributes.LLM_COST_TOTAL: float(completion.cost_usd),
+            "lex.llm.cached": completion.cached,
+            "lex.llm.latency_ms": completion.latency_ms,
+        }
+        if self._trace_content:
+            attributes[SpanAttributes.OUTPUT_VALUE] = completion.text
+        return attributes
 
     async def _store(self, key: str, completion: Completion, output: Any) -> None:
         if self._cache is not None:

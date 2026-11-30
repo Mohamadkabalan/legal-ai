@@ -97,6 +97,15 @@ class PostgresSpendLedger:
             )
         return reservation
 
+    async def spent_today(self) -> Decimal:
+        """Today's spend (UTC): settled calls at their cost, open reservations at theirs."""
+        async with self._engine.connect() as conn:
+            return Decimal(await conn.scalar(_SPENT_TODAY) or 0)
+
+    @property
+    def cap_usd(self) -> Decimal:
+        return self._cap
+
     async def settle(self, reservation: uuid.UUID, settlement: Settlement) -> None:
         usage = settlement.usage
         cost = (

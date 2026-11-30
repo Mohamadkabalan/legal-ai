@@ -12,15 +12,21 @@ events out. The API, ``lex ask`` and the eval harness all run this same function
 6. Record the answer, refusal or failure, and finish with ``Done`` (or ``Failure``).
 """
 
+import hashlib
 import time
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol
 
 import structlog
+from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
+from opentelemetry import trace
+from opentelemetry.trace import Span
 
+from lex.core.telemetry import mark_error, set_attributes, span, tracer
 from lex.generation.citations import (
     CitationFilter,
     coverage,
@@ -109,20 +115,56 @@ class AnswerPipeline:
         filters: Filters | None = None,
     ) -> AsyncGenerator[Event]:
         """Answer ``question``. Without a store, nothing is recorded and ``history`` (if any)
-        is the conversation so far; with one, the history is loaded unless given."""
+        is the conversation so far; with one, the history is loaded unless given.
+
+        The run is one ``lex.query`` span; the question appears on it only as a hash and a
+        length.
+        """
         run = _Run(
             request_id=structlog.contextvars.get_contextvars().get("request_id")
             or uuid.uuid4().hex,
             conversation_id=conversation_id or uuid.uuid4(),
+            span=tracer.start_span(
+                "lex.query",
+                attributes={
+                    SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.CHAIN.value,
+                    "lex.question.sha256": hashlib.sha256(question.encode()).hexdigest(),
+                    "lex.question.length": len(question),
+                },
+            ),
         )
-        if self._store is not None:
-            run.conversation_id = await self._store.start(conversation_id)
-            if history is None:
-                history = await self._store.history(run.conversation_id, HISTORY_EXCHANGES)
-            await self._store.add_question(run.conversation_id, question)
         try:
-            plan = await plan_query(
-                question, history or (), config=self._config, llm=self._llm, glossary=self._glossary
+            async for event in self._answer(run, question, conversation_id, history, filters):
+                run.observe(event)
+                yield event
+        finally:
+            run.span.end()
+
+    async def _answer(
+        self,
+        run: "_Run",
+        question: str,
+        conversation_id: uuid.UUID | None,
+        history: Sequence[Message] | None,
+        filters: Filters | None,
+    ) -> AsyncGenerator[Event]:
+        if self._store is not None:
+            run.conversation_id = await run.within(self._store.start(conversation_id))
+            if history is None:
+                history = await run.within(
+                    self._store.history(run.conversation_id, HISTORY_EXCHANGES)
+                )
+            await run.within(self._store.add_question(run.conversation_id, question))
+        run.span.set_attribute("lex.conversation_id", str(run.conversation_id))
+        try:
+            plan = await run.within(
+                plan_query(
+                    question,
+                    history or (),
+                    config=self._config,
+                    llm=self._llm,
+                    glossary=self._glossary,
+                )
             )
             run.add(plan.rewrite)
             run.timings["rewrite"] = plan.rewrite_ms
@@ -132,13 +174,23 @@ class AnswerPipeline:
                 async for event in self._refuse(run, "out_of_scope", plan.scope_reason):
                     yield event
                 return
-            result = await self._retriever.retrieve(plan, filters)
+            result = await run.within(self._retriever.retrieve(plan, filters))
             run.result = result
             run.timings["retrieve"] = result.timings_ms.get("total", 0.0) - plan.rewrite_ms
             if "rerank" in result.timings_ms:
                 run.timings["rerank"] = result.timings_ms["rerank"]
             yield run.meta(result.degraded)
-            run.gate = decide(result, self._thresholds)
+            with trace.use_span(run.span), span("lex.gate") as gating:
+                run.gate = decide(result, self._thresholds)
+                set_attributes(
+                    gating,
+                    {
+                        "lex.gate.signal": run.gate.signal,
+                        "lex.gate.score": run.gate.score,
+                        "lex.gate.threshold": run.gate.threshold,
+                        "lex.gate.refusal": run.gate.refusal,
+                    },
+                )
             run.sources = tuple(_source_ref(f"S{i}", r) for i, r in enumerate(result.context, 1))
             if run.gate.refusal is not None:
                 async for event in self._refuse(run, run.gate.refusal):
@@ -178,22 +230,24 @@ class AnswerPipeline:
             citations = CitationFilter(ref.handle for ref in run.sources)
             start = ""
             state = "undecided"
-            async for event in self._llm.stream(request):
-                if not isinstance(event, TextDelta):
-                    run.add(event.completion)
-                    run.model = event.completion.model
-                    continue
-                if state == "undecided":
-                    start += event.text
-                    state = sentinel_state(start)
-                    text = citations.feed(start) if state == "answer" else ""
-                elif state == "refusal":
-                    start += event.text
-                    continue
-                else:
-                    text = citations.feed(event.text)
-                if text:
-                    yield run.delta(text)
+            stream = self._llm.stream(request)
+            async with aclosing(stream):
+                async for event in run.iterate(stream):
+                    if not isinstance(event, TextDelta):
+                        run.add(event.completion)
+                        run.model = event.completion.model
+                        continue
+                    if state == "undecided":
+                        start += event.text
+                        state = sentinel_state(start)
+                        text = citations.feed(start) if state == "answer" else ""
+                    elif state == "refusal":
+                        start += event.text
+                        continue
+                    else:
+                        text = citations.feed(event.text)
+                    if text:
+                        yield run.delta(text)
             if state == "undecided":
                 # The whole reply was empty or a fragment of the sentinel: it cites nothing,
                 # so it takes the path of an answer without citations.
@@ -237,6 +291,16 @@ class AnswerPipeline:
             citation_violations=run.violations + citations.violations,
             regenerated=regenerated,
         )
+        with trace.use_span(run.span), span("lex.citations.validate") as validating:
+            set_attributes(
+                validating,
+                {
+                    "lex.citations": len(answer.citations),
+                    "lex.citation_violations": answer.citation_violations,
+                    "lex.coverage": answer.coverage,
+                    "lex.regenerated": regenerated,
+                },
+            )
         snapshots = {r.chunk.id: r.chunk.text for r in run.result.context} if run.result else {}
         await self._record(
             run,
@@ -285,22 +349,24 @@ class AnswerPipeline:
             return
         plan = run.plan
         usage = run.usage()
-        await self._store.add_answer(
-            AssistantTurn(
-                message_id=run.message_id,
-                conversation_id=run.conversation_id,
-                content=content,
-                standalone_query=plan.standalone_question if plan else None,
-                sub_queries=[s.text for s in plan.searches] if plan else None,
-                retrieval=run.retrieval_record(),
-                citations=citations,
-                refusal_code=refusal_code,
-                error_code=error_code,
-                model=run.model,
-                usage=usage.model_dump(),
-                cost_usd=run.cost(),
-                latency_ms=run.latency(),
-                request_id=run.request_id,
+        await run.within(
+            self._store.add_answer(
+                AssistantTurn(
+                    message_id=run.message_id,
+                    conversation_id=run.conversation_id,
+                    content=content,
+                    standalone_query=plan.standalone_question if plan else None,
+                    sub_queries=[s.text for s in plan.searches] if plan else None,
+                    retrieval=run.retrieval_record(),
+                    citations=citations,
+                    refusal_code=refusal_code,
+                    error_code=error_code,
+                    model=run.model,
+                    usage=usage.model_dump(),
+                    cost_usd=run.cost(),
+                    latency_ms=run.latency(),
+                    request_id=run.request_id,
+                )
             )
         )
 
@@ -329,6 +395,8 @@ class _Run:
 
     request_id: str
     conversation_id: uuid.UUID
+    span: Span
+    """``lex.query``. Made current only around awaits, never across a ``yield``."""
     message_id: uuid.UUID = field(default_factory=uuid.uuid4)
     started: float = field(default_factory=time.perf_counter)
     completions: list[Completion] = field(default_factory=list)
@@ -339,6 +407,43 @@ class _Run:
     sources: tuple[SourceRef, ...] = ()
     model: str | None = None
     violations: int = 0
+
+    async def within[T](self, work: Awaitable[T]) -> T:
+        """Await ``work`` with the query span current, so its spans nest under it."""
+        with trace.use_span(self.span):
+            return await work
+
+    async def iterate[T](self, stream: AsyncIterator[T]) -> AsyncIterator[T]:
+        """The items of ``stream``, each fetched with the query span current."""
+        while True:
+            with trace.use_span(self.span):
+                try:
+                    item = await anext(stream)
+                except StopAsyncIteration:
+                    return
+            yield item
+
+    def observe(self, event: Event) -> None:
+        """Record the run's outcome on its span."""
+        attributes: dict[str, Any] = {}
+        if isinstance(event, Refusal):
+            attributes = {"lex.outcome": "refusal", "lex.refusal_code": event.code}
+        elif isinstance(event, Failure):
+            attributes = {"lex.outcome": "failure", "lex.error_code": event.code}
+            mark_error(self.span, event.code)
+        elif isinstance(event, Done):
+            usage = event.usage
+            attributes = {
+                "lex.message_id": str(self.message_id),
+                "lex.tokens.input": usage.input_tokens,
+                "lex.tokens.output": usage.output_tokens,
+                SpanAttributes.LLM_COST_TOTAL: float(event.cost_usd),
+                "lex.latency.ttft_ms": event.latency_ms.get("ttft"),
+            }
+            if event.answer is not None:
+                attributes["lex.outcome"] = "answer"
+                attributes["lex.citations"] = len(event.answer.citations)
+        set_attributes(self.span, attributes)
 
     def add(self, completion: Completion | None) -> None:
         if completion is not None:

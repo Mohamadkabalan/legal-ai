@@ -139,6 +139,39 @@ docker compose exec api lex ask --conversation <id> "And what are the exceptions
 and prints the conversation's ID for follow-up questions. It needs `ANTHROPIC_API_KEY`
 and costs a few cents per question.
 
+## API
+
+`make up` starts Postgres, the API and Phoenix. The API's OpenAPI page is at
+`http://127.0.0.1:8000/docs` (or the `API_HOST_PORT` you set).
+
+| Endpoint | What it does |
+|---|---|
+| `POST /query` | Answers `{"question": ..., "conversation_id"?: ..., "filters"?: {...}}` as server-sent events: `meta`, `sources`, `delta`s, then `done`; or a `refusal`, a `reset` before a regenerated answer, an `error` |
+| `GET /sources/{chunk_id}` | The cited text in its article, recital or guidance paragraph, with the span to highlight, an anchored EUR-Lex link and the neighbouring chunks |
+| `POST /feedback` | A thumbs up or down on an answer, with an optional comment |
+| `GET /corpus` | The documents and the date of each version |
+| `POST /ingest`, `GET /ingest/{run_id}` | Ingestion as a background job (`Authorization: Bearer $LEX_ADMIN_TOKEN`) |
+| `GET /health`, `GET /ready` | Liveness; readiness (database migrated, corpus ingested, models loaded, LLM key set) |
+
+```bash
+curl -N http://127.0.0.1:8000/query -H 'content-type: application/json' \
+  -d '{"question": "When do we need a data protection impact assessment?"}'
+```
+
+Limits, all set in `.env`: 10 questions a minute and 100 a day per client address, a
+16 KB body, 1,000 characters per question, 10 questions per conversation, and a hard daily
+LLM spend cap (`LEX_DAILY_SPEND_CAP_USD`, $5 by default) enforced by reserving each call's
+worst case before it is made ([ADR-0008](docs/adr/0008-hard-spend-cap-by-reservation.md)).
+When the cap is reached, `/query` answers 503 `budget_exhausted`. Conversations idle for 30
+days are deleted with their messages and feedback.
+
+**Traces.** Each request is one OpenTelemetry trace: the rewrite, every search, fusion,
+reranking, the gate and the generation, with each LLM call's model, tokens and cost. They
+go to [Arize Phoenix](https://github.com/Arize-ai/phoenix) at `http://127.0.0.1:6006`
+(`PHOENIX_HOST_PORT`), and every log line carries its trace ID
+([ADR-0007](docs/adr/0007-phoenix-for-traces.md)). Prompts and answers appear on the spans
+only in dev (`LEX_TRACE_CONTENT`). Phoenix's first start takes a couple of minutes.
+
 ## Evaluation
 
 Lex is measured against a golden dataset of 120 questions

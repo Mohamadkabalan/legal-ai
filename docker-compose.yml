@@ -34,6 +34,9 @@ services:
       LEX_DATABASE_URL: postgresql+asyncpg://lex:${POSTGRES_PASSWORD:-lex}@db:5432/lex
       LEX_API_HOST: 0.0.0.0
       LEX_API_PORT: "8000"
+      # Traces go to Phoenix over OTLP/HTTP (PLAN.md, section 9.4).
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
+      OTEL_SERVICE_NAME: lex-api
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     volumes:
@@ -42,6 +45,9 @@ services:
       - models:/app/.cache          # embedding model, downloaded on first ingest
     depends_on:
       db:
+        condition: service_healthy
+      phoenix:
+        # So that the first spans are not lost while Phoenix starts.
         condition: service_healthy
     healthcheck:
       test:
@@ -52,6 +58,51 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  # Creates Phoenix's own database on the shared Postgres server, then exits; a no-op once
+  # it exists. (Init scripts would run only on a fresh data volume.)
+  phoenix-db:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-lex}
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        psql -h db -U lex -d lex -tAc "SELECT 1 FROM pg_database WHERE datname = 'phoenix'"
+        | grep -q 1 || psql -h db -U lex -d lex -c "CREATE DATABASE phoenix"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Arize Phoenix: the trace viewer (ADR-0007). UI and OTLP/HTTP on port 6006, which is
+  # published on 127.0.0.1 only (PHOENIX_HOST_PORT to change the host side).
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0-nonroot
+    environment:
+      PHOENIX_SQL_DATABASE_URL: postgresql://lex:${POSTGRES_PASSWORD:-lex}@db:5432/phoenix
+      # Phoenix requires a login and API keys when it listens beyond loopback, as it does
+      # in a container. It is reachable only from this machine (and, in production, only
+      # through an SSH tunnel), so it runs without them (ADR-0007).
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:${PHOENIX_HOST_PORT:-6006}:6006"
+    depends_on:
+      phoenix-db:
+        condition: service_completed_successfully
+    healthcheck:
+      # The image has no shell; its Python checks the health endpoint.
+      test:
+        - CMD
+        - /usr/bin/python3.13
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6006/healthz', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      # The first start runs Phoenix's migrations, which took about two minutes here.
+      start_period: 240s
 
 volumes:
   pgdata:

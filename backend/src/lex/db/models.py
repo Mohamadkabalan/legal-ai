@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     Text,
     UniqueConstraint,
     text,
@@ -232,4 +233,23 @@ class ChatMessage(Base):
     latency_ms: Mapped[Any] = mapped_column(JSONB(), nullable=True)
     """``{rewrite, retrieve, rerank, ttft, total}``."""
     request_id: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
+class Feedback(Base):
+    """A user's rating of one answer; rating again replaces it."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        CheckConstraint("rating IN (-1, 1)", name="rating"),
+        CheckConstraint("length(comment) <= 1000", name="comment_length"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), unique=True
+    )
+    rating: Mapped[int] = mapped_column(SmallInteger())
+    """1 (up) or -1 (down)."""
+    comment: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

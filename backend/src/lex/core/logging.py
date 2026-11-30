@@ -3,7 +3,8 @@
 Both structlog loggers and stdlib loggers (uvicorn, alembic, libraries) are
 rendered by one handler on the root logger, so every line has the same shape.
 Context bound with ``structlog.contextvars`` (for example ``request_id``) is
-merged into every line, including stdlib lines emitted during a request.
+merged into every line, including stdlib lines emitted during a request, and so are the
+trace and span IDs of the current OpenTelemetry span.
 """
 
 import logging
@@ -11,7 +12,8 @@ import sys
 from typing import TextIO
 
 import structlog
-from structlog.typing import Processor
+from opentelemetry import trace
+from structlog.typing import EventDict, Processor
 
 from lex.core.settings import LogFormat, LogLevel
 
@@ -30,10 +32,20 @@ class _StderrHandler(logging.StreamHandler[TextIO]):
         super().emit(record)
 
 
+def add_trace_context(_: object, __: str, event: EventDict) -> EventDict:
+    """Add the current span's trace and span IDs, so a log line leads to its trace."""
+    context = trace.get_current_span().get_span_context()
+    if context.is_valid:
+        event.setdefault("trace_id", format(context.trace_id, "032x"))
+        event.setdefault("span_id", format(context.span_id, "016x"))
+    return event
+
+
 def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
     """Configure structlog and the stdlib root logger. Safe to call repeatedly."""
     shared: list[Processor] = [
         structlog.contextvars.merge_contextvars,
+        add_trace_context,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),

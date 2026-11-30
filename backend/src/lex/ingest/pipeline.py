@@ -113,10 +113,13 @@ async def ingest(
     chunk_sets: Sequence[str] = CHUNK_SETS,
     prune: bool = False,
     trigger: str = "cli",
+    run_id: uuid.UUID | None = None,
 ) -> IngestReport:
     """Bring the database in line with the snapshots of ``sources``.
 
-    With ``prune``, documents whose source is not in ``sources`` are deleted.
+    With ``prune``, documents whose source is not in ``sources`` are deleted. ``run_id``
+    names the run in ``ingestion_runs``, for a caller that announces it before the run
+    starts (``POST /ingest``).
     """
     if embedder.dimensions != EMBEDDING_DIMENSIONS:
         raise ValueError(
@@ -130,7 +133,9 @@ async def ingest(
         if not await lock.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": LOCK_KEY}):
             raise IngestBusyError("another ingestion run is in progress")
         try:
-            report = IngestReport(run_id=await _start_run(engine, chunk_sets, trigger))
+            report = IngestReport(
+                run_id=await _start_run(engine, chunk_sets, trigger, run_id or uuid.uuid4())
+            )
             try:
                 for source in sources:
                     report.documents.append(
@@ -150,8 +155,9 @@ async def ingest(
     return report
 
 
-async def _start_run(engine: AsyncEngine, chunk_sets: Sequence[str], trigger: str) -> uuid.UUID:
-    run_id = uuid.uuid4()
+async def _start_run(
+    engine: AsyncEngine, chunk_sets: Sequence[str], trigger: str, run_id: uuid.UUID
+) -> uuid.UUID:
     now = datetime.now(UTC)
     async with engine.begin() as conn:
         # We hold the lock, so a run still marked running was interrupted.

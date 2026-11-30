@@ -22,4 +22,8 @@ def main() -> None:
         port=settings.api_port,
         reload=args.reload,
         log_config=None,  # keep our handlers; uvicorn would otherwise install its own
+        # The client address (the rate limits' key) follows X-Forwarded-For only from
+        # the reverse proxy.
+        proxy_headers=True,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
     )

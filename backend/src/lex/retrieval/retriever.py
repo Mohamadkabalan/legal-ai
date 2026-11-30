@@ -21,7 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import structlog
+from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
 
+from lex.core.telemetry import set_attributes, span
 from lex.embeddings.base import Embedder
 from lex.retrieval.config import Filters, RetrievalConfig
 from lex.retrieval.fusion import interleave, reciprocal_rank_fusion
@@ -95,6 +97,20 @@ class Retriever:
         self._rerank_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rerank")
 
     async def retrieve(self, plan: QueryPlan, filters: Filters | None = None) -> RetrievalResult:
+        kind = {SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.RETRIEVER.value}
+        with span("lex.retrieve", {**kind, "lex.searches": len(plan.searches)}) as current:
+            result = await self._retrieve(plan, filters)
+            set_attributes(
+                current,
+                {
+                    "lex.candidates": len(result.ranked),
+                    "lex.refs": result.refs,
+                    "lex.degraded": result.degraded,
+                },
+            )
+            return result
+
+    async def _retrieve(self, plan: QueryPlan, filters: Filters | None) -> RetrievalResult:
         started = time.perf_counter()
         run = _Run(plan, filters or Filters())
         if plan.rewrite is not None:
@@ -106,37 +122,37 @@ class Retriever:
 
         searches_started = time.perf_counter()
         async with asyncio.TaskGroup() as group:
-            vector = group.create_task(self._vector(run))
-            keyword = group.create_task(self._keyword(run))
+            vector = group.create_task(_in_span("lex.retrieve.vector", self._vector(run)))
+            keyword = group.create_task(_in_span("lex.retrieve.keyword", self._keyword(run)))
             resolved = group.create_task(self._resolve(run))
         vector_hits, embeddings = vector.result()
         keyword_hits = keyword.result()
-        ref_hits = await self._ref_search(run, resolved.result(), embeddings)
+        with span("lex.retrieve.refs", {"lex.refs": resolved.result()}):
+            ref_hits = await self._ref_search(run, resolved.result(), embeddings)
         run.timings["search"] = _ms(searches_started)
         if all(hits is None for hits in (*vector_hits, *keyword_hits)):
             raise RetrievalError("every vector and keyword search failed")
 
-        ref_of: dict[uuid.UUID, str] = {}
-        by_ref: dict[str, list[uuid.UUID]] = {}
-        for hit in ref_hits:
-            ref_of.setdefault(hit.chunk_id, hit.ref)
-            by_ref.setdefault(hit.ref, []).append(hit.chunk_id)
-        ref_list = interleave(list(by_ref.values()))
-        pinned = ref_list[: self.config.pinned]
-
-        fused: list[dict[uuid.UUID, float]] = []
-        candidates: list[list[uuid.UUID]] = []
-        for vector_list, keyword_list in zip(vector_hits, keyword_hits, strict=True):
-            lists = [[hit.chunk_id for hit in hits] for hits in (vector_list, keyword_list) if hits]
-            scores = dict(reciprocal_rank_fusion([*lists, ref_list], self.config.rrf_k))
-            fused.append(scores)
-            candidates.append(list(dict.fromkeys([*pinned, *scores]))[: self.config.rerank_top])
+        with span("lex.fuse"):
+            fusion = self._fuse(vector_hits, keyword_hits, ref_hits)
+        pinned, ref_of, fused, candidates = (
+            fusion.pinned,
+            fusion.ref_of,
+            fusion.fused,
+            fusion.candidates,
+        )
 
         fetch_started = time.perf_counter()
         records = await self._store.fetch(list({c for chunk_ids in candidates for c in chunk_ids}))
         run.timings["fetch"] = _ms(fetch_started)
 
-        rerank_scores = await self._rerank(run, candidates, records)
+        attributes = {
+            SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.RERANKER.value,
+            "lex.candidates": sum(map(len, candidates)),
+        }
+        with span("lex.rerank", attributes) as reranking:
+            rerank_scores = await self._rerank(run, candidates, records)
+            set_attributes(reranking, {"lex.reranked": bool(rerank_scores)})
         # Sorting is stable, so equal scores keep the fused order.
         ordered = (
             [
@@ -163,7 +179,32 @@ class Retriever:
 
         final = {c: ranked(c) for c in dict.fromkeys([*pinned, *interleave(ordered)])}
         before = [final[c] for c in dict.fromkeys([*pinned, *interleave(candidates)])]
-        return self._result(run, list(final.values()), before, list(by_ref), started)
+        return self._result(run, list(final.values()), before, fusion.refs, started)
+
+    def _fuse(
+        self,
+        vector_hits: list[list[Hit] | None],
+        keyword_hits: list[list[Hit] | None],
+        ref_hits: list[RefHit],
+    ) -> "_Fusion":
+        """Reciprocal rank fusion per sub-query, with the explicit references pinned first."""
+        ref_of: dict[uuid.UUID, str] = {}
+        by_ref: dict[str, list[uuid.UUID]] = {}
+        for hit in ref_hits:
+            ref_of.setdefault(hit.chunk_id, hit.ref)
+            by_ref.setdefault(hit.ref, []).append(hit.chunk_id)
+        ref_list = interleave(list(by_ref.values()))
+        pinned = ref_list[: self.config.pinned]
+
+        fused: list[dict[uuid.UUID, float]] = []
+        candidates: list[list[uuid.UUID]] = []
+        for vector_list, keyword_list in zip(vector_hits, keyword_hits, strict=True):
+            lists = [[hit.chunk_id for hit in hits] for hits in (vector_list, keyword_list) if hits]
+            scores = dict(reciprocal_rank_fusion([*lists, ref_list], self.config.rrf_k))
+            fused.append(scores)
+            candidates.append(list(dict.fromkeys([*pinned, *scores]))[: self.config.rerank_top])
+
+        return _Fusion(pinned, ref_of, list(by_ref), fused, candidates)
 
     async def _vector(self, run: "_Run") -> tuple[list[list[Hit] | None], list[list[float]]]:
         searches = run.plan.searches
@@ -274,6 +315,20 @@ class Retriever:
         return result
 
 
+@dataclass(frozen=True)
+class _Fusion:
+    pinned: list[uuid.UUID]
+    """Chunks of explicit references placed first."""
+    ref_of: dict[uuid.UUID, str]
+    """The explicit reference each such chunk covers."""
+    refs: list[str]
+    """The explicit references that found chunks, in order."""
+    fused: list[dict[uuid.UUID, float]]
+    """Fused scores per sub-query."""
+    candidates: list[list[uuid.UUID]]
+    """The candidates to rerank per sub-query, best first."""
+
+
 class _Run:
     """What one retrieval records as it goes: filters, failures and stage timings."""
 
@@ -302,6 +357,12 @@ class _Run:
     def degrade(self, stage: str, error: BaseException) -> None:
         self.degraded.append(stage)
         logger.warning("retrieval.degraded", stage=stage, error=repr(error))
+
+
+async def _in_span[T](name: str, work: Awaitable[T]) -> T:
+    """Await ``work`` in a span; run as a task, the span nests under the caller's."""
+    with span(name):
+        return await work
 
 
 def _ms(started: float) -> float:
