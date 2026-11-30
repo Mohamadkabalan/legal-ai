@@ -116,6 +116,29 @@ reranker (1.1 GB) into the models volume. To time each stage over the sample que
 make search-bench ARGS=--no-rewrite
 ```
 
+## Answers
+
+Lex answers from the 8 best chunks retrieval finds, with Claude by default. The model sees
+each chunk as a numbered source (`S1` to `S8`) with its citation label and version date,
+and must end every sentence about the law with the sources it rests on. Citations are
+checked as the answer streams: a marker that names no retrieved source never reaches the
+user, an answer without any valid citation is regenerated once, and when the sources do
+not support an answer Lex says so instead of answering. A question outside the AI Act and
+the GDPR is refused before any search. When the best retrieved chunk scores below a
+threshold calibrated on the evaluation set, Lex refuses too and shows the closest
+passages; until that threshold is calibrated (it needs the golden dataset), the check is
+off. See [ADR-0006](docs/adr/0006-own-citation-markers.md).
+
+```bash
+make up && make ingest
+make ask Q="A customer wants us to delete everything we hold on them. Do we have to?"
+docker compose exec api lex ask --conversation <id> "And what are the exceptions?"
+```
+
+`lex ask` streams the answer, then lists the sources it cited with their EUR-Lex links,
+and prints the conversation's ID for follow-up questions. It needs `ANTHROPIC_API_KEY`
+and costs a few cents per question.
+
 ## Evaluation
 
 Lex is measured against a golden dataset of 120 questions
@@ -139,6 +162,7 @@ No dataset has been generated yet.
 | `make validate-dataset` | Check it against its schema, the frozen corpus and the quotas |
 | `make review` | Review it item by item: approve, edit, reject or annotate |
 | `make eval-retrieval` | recall@5, recall@10 and MRR@10 with 95% intervals on the test split (needs `make up && make ingest`) |
+| `make calibrate ARGS="--write config/gate.yaml"` | Calibrate the confidence gate's thresholds on the dev split |
 
 Reports go to `evals/reports/<run_id>/` with their provenance (git SHA, dataset and corpus
 hashes, config, models, command). Answer metrics arrive in Phase 9.

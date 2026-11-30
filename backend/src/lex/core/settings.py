@@ -55,6 +55,9 @@ class Settings(ModelSettings):
         description="SQLAlchemy async URL, e.g. postgresql+asyncpg://user:pass@host:5432/db",
     )
 
+    gate_config: Path = Path("config/gate.yaml")
+    """The confidence gate's calibrated thresholds."""
+
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
 

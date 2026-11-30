@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lex.db.base import Base
@@ -181,4 +181,55 @@ class LlmCall(Base):
     latency_ms: Mapped[int | None]
     error: Mapped[str | None]
     """The error code of a failed call."""
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (Index("ix_conversations_last_active_at", "last_active_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    last_active_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    """Retention deletes conversations idle for longer than the retention period."""
+
+
+class ChatMessage(Base):
+    """One turn: the user's question, or the assistant's answer, refusal or failure."""
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="role"),
+        CheckConstraint(
+            "refusal_code IN ('out_of_scope', 'low_confidence', 'no_support', 'provider_refusal')",
+            name="refusal_code",
+        ),
+        Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE")
+    )
+    role: Mapped[str]
+    content: Mapped[str]
+    """The question, or the validated answer text with its ``[S#]`` markers, or the
+    refusal message."""
+    standalone_query: Mapped[str | None]
+    sub_queries: Mapped[list[str] | None] = mapped_column(ARRAY(Text()))
+    retrieval: Mapped[Any] = mapped_column(JSONB(), nullable=True)
+    """The context chunks with their stage scores, the gate's decision and the degraded
+    stages."""
+    citations: Mapped[Any] = mapped_column(JSONB(), nullable=True)
+    """``[{handle, chunk_id, citation_label, cited_text_snapshot}]``: the snapshot keeps
+    what was cited readable after the corpus changes."""
+    refusal_code: Mapped[str | None]
+    error_code: Mapped[str | None]
+    model: Mapped[str | None]
+    """The model that served the answer."""
+    usage: Mapped[Any] = mapped_column(JSONB(), nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    latency_ms: Mapped[Any] = mapped_column(JSONB(), nullable=True)
+    """``{rewrite, retrieve, rerank, ttft, total}``."""
+    request_id: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

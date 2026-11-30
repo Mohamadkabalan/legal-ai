@@ -209,7 +209,7 @@ def test_worst_lists_the_lowest_mrr_first_and_leaves_out_perfect_items() -> None
 
 def run_info(created_at: datetime) -> RunInfo:
     return RunInfo(
-        run_id=make_run_id(created_at, "test", "default"),
+        run_id=make_run_id(created_at, "retrieval", "test", "default"),
         created_at=created_at,
         command="lex-eval retrieval",
         git=GitState(sha="abc123", dirty=True),

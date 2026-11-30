@@ -1,6 +1,6 @@
 # Lex: Implementation Plan
 
-**Status:** Phase 6 code done on 2026-11-28 and awaiting review (not committed); the golden dataset itself is not generated yet (no API key on the development machine, and the eval budget, Q3, is not approved). Phases 0–5 are committed. Open questions Q1–Q11 (section 14) are still open; Q11 (reranking on CPU) is new. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
+**Status:** Phase 7 code done on 2026-11-30 and awaiting review (not committed). Phases 0–6 are committed, but two items of Phases 6 and 7 wait for an API key and the Q3 budget: the golden dataset (and the retrieval report and gate calibration built on it), and real `lex ask` answers. You chose on 2026-11-30 to continue without the key and add it later. Open questions Q1–Q11 (section 14) are still open; Q11 (reranking on CPU) is new. Phases 1–5 used five defaults: Q1 (current law: consolidated texts plus OJ recitals), Q2 (the five guidance documents listed in section 14), Q3 (Claude Opus 5.5 in every role; the eval budget is not yet approved), Q8 (MIT) and Q10 (snapshots committed). Q1 stays cheap to change until the golden dataset is generated in Phase 6, because the parser already handles both the consolidated and the original OJ texts.
 
 | Phase | State |
 |---|---|
@@ -10,8 +10,9 @@
 | 3. Guidance documents and corpus freeze | Done; committed. Corpus frozen (`data/corpus-freeze.json`) |
 | 4. LLM provider layer | Done; committed. `lex llm-smoke` has not run against the real APIs: no key on the development machine |
 | 5. Hybrid retrieval and reranking | Done; committed. Measured latency in section 15: searches are fast, but reranking exceeds its 3 s budget on this machine (Q11); the LLM rewrite was not measured (no key) |
-| 6. Golden dataset and retrieval evals | Code done locally; awaiting review. Not committed. `lex-eval` generate, validate, status, review and retrieval are built and tested (unit tests with a scripted generator on the real corpus; the retrieval integration test is written but not yet run, because Docker was not running). **Not done:** generating `golden.yaml` (needs your key and the Q3 budget) and the first, provisional retrieval report (needs the dataset and the stack) |
-| 7–13 | Not started |
+| 6. Golden dataset and retrieval evals | Code done; committed. All integration tests pass, including `lex-eval retrieval` end to end, and a smoke run on the real stack worked (section 15). **Not done:** generating `golden.yaml` (needs your key and the Q3 budget) and the first, provisional retrieval report (needs the dataset) |
+| 7. Grounded answer generation | Code done locally; awaiting review. Not committed. **Not done:** the calibrated thresholds (need the dataset) and `lex ask` answers to 5 sample questions (need the key); `config/gate.yaml` is uncalibrated, so the score check is off |
+| 8–13 | Not started |
 
 Lex is a compliance Q&A assistant over the EU AI Act, the GDPR and official EDPB/Commission guidance. Every claim in an answer cites the exact article, paragraph or point, and links to the source with the cited span highlighted. When the sources don't support an answer, Lex says so.
 
@@ -291,7 +292,8 @@ messages (
   standalone_query text, sub_queries text[],
   retrieval jsonb,                          -- ranked chunk ids + stage scores + degraded flags
   citations jsonb,                          -- [{handle, chunk_id, citation_label, cited_text_snapshot}]
-  refusal_code text,                        -- null | out_of_scope | low_confidence | no_support | provider_refusal | budget_exhausted
+  refusal_code text,                        -- null | out_of_scope | low_confidence | no_support | provider_refusal
+  error_code text,                          -- null | budget_exhausted | retrieval_failed | an LLM error code (Phase 7: failures are not refusals)
   model text, usage jsonb, cost_usd numeric(10,6), latency_ms jsonb,   -- {rewrite, retrieve, rerank, ttft, total}
   request_id text, created_at timestamptz
 );
@@ -425,7 +427,7 @@ The answer is refused when:
   - Anthropic: `messages.stream` with `output_config.effort` from config (rewrite `low`, generation `medium`, judge `high`; all overridable). Thinking display is omitted. The code handles `stop_reason == "refusal"` (mapped to `provider_refusal`) and enables server-side refusal fallbacks (beta header `server-side-fallback-2026-07-01`, with `claude-opus-5` named in `fallbacks` so the spend cap can price it; see ADR-0004), logging which model actually served the answer. An empty `fallbacks` list in the models config turns this off.
   - OpenAI: `responses.stream` and `responses.parse`.
   - No `temperature` anywhere, because API 2026-10-21 rejects it.
-- **Conversation memory.** `conversation_id` is created on first use and kept in the browser's localStorage. The last 3 exchanges go to the rewriter, and the history is capped at 10 turns.
+- **Conversation memory.** `conversation_id` is created on first use and kept in the browser's localStorage. The last 3 exchanges go to the rewriter, and the history is capped at 10 turns. *Phase 7:* reading only the last 3 exchanges already bounds what any turn costs, so the 10-turn cap is left to the API as a limit on conversation length (Phase 8).
 
 ### 6.5 SSE event protocol (`POST /query`)
 
@@ -1098,6 +1100,21 @@ I chose a default for each of these. Answering "defaults OK" lets me proceed, bu
 - **numpy and rich are explicit dependencies** (both were already installed through fastembed and typer): numpy for the bootstrap, rich for the terminal table.
 - **The development venv** had script shebangs pointing to the repo's old path (`/home/hp-unix/projects/legal-ai`), so `uv run mypy` and `uv run pytest` failed to start; `uv sync --reinstall` fixed it. Nothing in the repo changed.
 
+- **Verified on 2026-11-30, with Docker running:** all integration tests pass, including `lex-eval retrieval` end to end against Postgres; and a smoke run of `lex-eval retrieval` on the host, against the stack's database with the real embedder and `bge-reranker-base` (rewrite off, 3 hand-written questions in a throwaway dataset outside the repo), wrote its report with no stage degraded, at about 40 s per question, almost all of it reranking. Its scores mean nothing (3 questions) and are not reported. On this machine port 8000 is taken by another project, so the stack ran with `API_HOST_PORT=8010`.
+
+**Decisions made during Phase 7:**
+- **One pipeline, a stream of events.** `AnswerPipeline.answer()` (`lex/generation/pipeline.py`) yields `Meta`, `Sources`, `Delta`, `Reset`, `Refusal`, `Done` and `Failure`, the events of section 6.5. The API (Phase 8) will turn them into SSE; `lex ask` prints them; the eval harness (Phase 9) will consume them in-process. Without a conversation store it records nothing and takes the history from the caller, which is how evals will run follow-up items.
+- **`Meta` comes after retrieval**, so its `degraded` list includes the retrieval stages; an out-of-scope question gets its `Meta` straight after the rewrite. `Done` closes every run, refusals included, with usage, cost and latency; `Failure` replaces it when the run breaks.
+- **Failures are not refusals.** `messages.refusal_code` keeps the four refusals (out of scope, low confidence, no support, provider refusal); a new `error_code` column records failures (budget exhausted, retrieval failed, provider errors), which are excluded from the history the rewrite sees.
+- **The gate** (`lex/generation/gate.py`) uses the top rerank score when reranking ran, else the top cosine, else nothing (keyword search only). An empty retrieval is a `low_confidence` refusal. `config/gate.yaml` records the thresholds with the reranker, embedding model and chunk set they were calibrated for, and they apply only to that configuration. It is committed uncalibrated (null thresholds), so until the dataset exists only out-of-scope questions and the model's sentinel are refused.
+- **Calibration** (`lex-eval calibrate`) chooses each threshold among the midpoints between consecutive observed dev scores, maximising correct refusals with at most 5% false refusals; ties go to the lower threshold; out-of-scope rewrites count as refusals on both sides. It writes `calibration.md`/`.json` to the run's report directory and, with `--write`, the gate file.
+- **Citation markers:** `[S1]`, `[S1][S4]`, and `[S1, S4]` normalised to `[S1][S4]`; at most 40 characters are held back while a marker may be opening. Invalid handles are dropped and counted. The sentinel is recognised after leading formatting (`**INSUFFICIENT_SOURCES:**`). A reply that ends while still undecided (empty, or a fragment of the sentinel) is treated as an answer without citations, so it takes the regeneration path.
+- **The regeneration note** is appended to the same user message (`RETRY_NOTE`); the first answer is not shown to the model again, so its unsupported text cannot carry over. Being a different request, the retry has its own cache entry.
+- **Sentences and coverage:** an answer is split into sentences and list items; markers placed after a full stop belong to the sentence before. Coverage counts pieces of four words or more, so headings do not count as uncited sentences.
+- **The generation prompt** (`generate-v1`) gives each source's handle, citation label, document, kind (article, recital, annex, guidance) and version date, then its context prefix and text, all escaped; the question is the rewrite's standalone question.
+- **Conversations** are stored in Postgres (migration 0006: `conversations`, `messages`); `lex ask --conversation <id>` continues one. Earlier answers reach the rewrite with `[S#]` replaced by their citation labels. A conversation ID the client sends is created if it does not exist yet. The feedback table comes with `POST /feedback` in Phase 8.
+- **`lex ask`** runs without the spend ledger: the daily cap arrives with the API (Phase 8). `make ask Q="..."` runs it in the api container.
+- **The pipeline takes any object with `retrieve(plan, filters)`** (a `Protocol`), so its tests use canned retrieval results instead of a database.
 
 **Tracked issues.** Any code TODO must reference one of these IDs.
 

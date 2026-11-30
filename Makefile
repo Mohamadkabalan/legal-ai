@@ -10,7 +10,7 @@ LEX_EVAL := uv run --project $(BACKEND) lex-eval
 LEX_EVAL_ENV := uv run --project $(BACKEND) --env-file .env lex-eval
 
 .PHONY: help up down logs dev migrate fetch ingest llm-smoke search-bench dataset validate-dataset \
-	review eval-retrieval test lint fmt
+	review eval-retrieval calibrate ask test lint fmt
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-17s %s\n", $$1, $$2}'
@@ -58,6 +58,12 @@ review: ## Review the golden dataset item by item (approve, edit, reject, note)
 
 eval-retrieval: .env ## Retrieval metrics on the test split (needs make up and make ingest; ARGS=--split dev)
 	$(LEX_EVAL_ENV) retrieval $(ARGS)
+
+calibrate: .env ## Calibrate the confidence gate on the dev split (ARGS="--write config/gate.yaml")
+	$(LEX_EVAL_ENV) calibrate $(ARGS)
+
+ask: ## Answer a question with citations in the running stack (billed: a few cents; Q="...")
+	docker compose exec -T api lex ask "$(Q)" $(ARGS)
 
 test: ## Run unit and integration tests (integration tests need Docker)
 	cd $(BACKEND) && uv run pytest

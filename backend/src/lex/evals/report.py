@@ -274,5 +274,5 @@ def print_summary(report: RetrievalReport, directory: Path, console: Console) ->
     )
 
 
-def make_run_id(created_at: datetime, split: str, config_name: str) -> str:
-    return f"{created_at:%Y%m%dT%H%M%SZ}-retrieval-{split}-{config_name}"
+def make_run_id(created_at: datetime, kind: str, split: str, config_name: str) -> str:
+    return f"{created_at:%Y%m%dT%H%M%SZ}-{kind}-{split}-{config_name}"

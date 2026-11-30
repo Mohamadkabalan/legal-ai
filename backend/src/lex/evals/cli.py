@@ -8,8 +8,9 @@ import getpass
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -29,6 +30,18 @@ from lex.db.engine import create_engine
 from lex.embeddings.local import LocalEmbedder
 from lex.evals import generate as gen
 from lex.evals.budget import RunBudget
+from lex.evals.calibrate import (
+    DEFAULT_MAX_FALSE_REFUSAL,
+    CalibrationReport,
+    GateSample,
+    gate_config,
+    gate_sample,
+    operating_point,
+    write_gate_config,
+)
+from lex.evals.calibrate import calibrate as calibrate_signal
+from lex.evals.calibrate import render_markdown as render_calibration
+from lex.evals.concurrency import map_bounded
 from lex.evals.config import EvalConfig, load_eval_config
 from lex.evals.corpus import Corpus, frozen_sha256, load_corpus
 from lex.evals.dataset import (
@@ -294,71 +307,208 @@ def _reviewer() -> str:
     return getpass.getuser()
 
 
+_Split = Annotated[Literal["test", "dev", "all"], typer.Option(help="Items to run.")]
+_Config = Annotated[Path, typer.Option(help="Eval config.")]
+_Reports = Annotated[Path, typer.Option(help="Where the run's report goes.")]
+_Limit = Annotated[
+    int | None, typer.Option(min=1, help="Only the first N items (for a quick check).")
+]
+_DEFAULT_CONFIG = Path("evals/configs/default.yaml")
+_REPORTS = Path("evals/reports")
+
+
 @app.command()
 def retrieval(
     ctx: typer.Context,
     dataset: _Dataset = _DATASET,
-    split: Annotated[Literal["test", "dev", "all"], typer.Option(help="Items to run.")] = "test",
-    config: Annotated[Path, typer.Option(help="Eval config.")] = Path("evals/configs/default.yaml"),
+    split: _Split = "test",
+    config: _Config = _DEFAULT_CONFIG,
     concurrency: _Concurrency = 4,
     max_cost_usd: _MaxCost = 25.0,
     cache: _Cache = _CACHE,
-    reports_dir: Annotated[Path, typer.Option(help="Where the run's report goes.")] = Path(
-        "evals/reports"
-    ),
-    limit: Annotated[
-        int | None, typer.Option(min=1, help="Only the first N items (for a quick check).")
-    ] = None,
+    reports_dir: _Reports = _REPORTS,
+    limit: _Limit = None,
 ) -> None:
     """Score retrieval on the dataset: recall@5, recall@10 and MRR@10 with 95% CIs.
 
     Needs the database with the ingested corpus. Only the LLM rewrites are billed, and
     repeated runs take them from the cache.
     """
-    data_dir: Path = ctx.obj
-    created_at = datetime.now(UTC).replace(microsecond=0)
     with _user_errors():
+        setup = _EvalRun.start(ctx.obj, "retrieval", dataset, split, config, concurrency, limit)
+
+        async def run() -> tuple[list[ItemResult], dict[str, str]]:
+            async with _search(setup, max_cost_usd, cache) as (search, models):
+                results = await run_retrieval(
+                    setup.items, search, concurrency=concurrency, on_done=_progress
+                )
+            return results, models
+
+        results, models = asyncio.run(run())
+        report = build_report(setup.info(models), len(setup.items), results, aggregate(results))
+        directory = write_retrieval_report(report, reports_dir)
+    print_summary(report, directory, Console())
+
+
+@app.command()
+def calibrate(
+    ctx: typer.Context,
+    dataset: _Dataset = _DATASET,
+    config: _Config = _DEFAULT_CONFIG,
+    max_false_refusal: Annotated[
+        float,
+        typer.Option(min=0.0, max=1.0, help="Largest share of answerable items refused."),
+    ] = DEFAULT_MAX_FALSE_REFUSAL,
+    write: Annotated[
+        Path | None, typer.Option(help="Write the thresholds here, e.g. config/gate.yaml.")
+    ] = None,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    cache: _Cache = _CACHE,
+    reports_dir: _Reports = _REPORTS,
+) -> None:
+    """Calibrate the confidence gate's thresholds on the dev split (never on test).
+
+    Retrieves every dev item, answerable or not, and picks for each signal (top rerank
+    score, top cosine) the threshold that refuses the most unanswerable items while
+    refusing at most --max-false-refusal of the answerable ones.
+    """
+    with _user_errors():
+        setup = _EvalRun.start(ctx.obj, "calibration", dataset, "dev", config, concurrency, None)
+
+        async def run() -> tuple[list[GateSample], dict[str, str]]:
+            async with _search(setup, max_cost_usd, cache) as (search, models):
+
+                async def sample(item: GoldenItem) -> GateSample:
+                    history = [Message(role=t.role, content=t.content) for t in item.history]
+                    return gate_sample(item, await search(item.question, history))
+
+                samples = await map_bounded(
+                    setup.items, sample, concurrency=concurrency, on_done=_progress
+                )
+            return samples, models
+
+        samples, models = asyncio.run(run())
+        report = CalibrationReport(
+            run=setup.info(models),
+            provisional=setup.provisional,
+            max_false_refusal=max_false_refusal,
+            uncalibrated=operating_point(samples, "rerank", None),
+            rerank=calibrate_signal(samples, "rerank", max_false_refusal),
+            vector=calibrate_signal(samples, "vector", max_false_refusal),
+            samples=samples,
+        )
+        directory = reports_dir / report.run.run_id
+        directory.mkdir(parents=True, exist_ok=False)
+        (directory / "calibration.json").write_text(report.model_dump_json(indent=2) + "\n")
+        (directory / "calibration.md").write_text(render_calibration(report))
+        if write is not None:
+            settings = setup.settings
+            write_gate_config(
+                write,
+                gate_config(
+                    report,
+                    reranker_model=setup.eval_config.reranker_model or settings.reranker_model,
+                    embedding_model=settings.embedding_model,
+                    chunk_set=setup.eval_config.retrieval.chunk_set,
+                ),
+            )
+    rerank, vector = report.rerank.chosen, report.vector.chosen
+    typer.echo(
+        f"rerank threshold {_threshold(rerank.threshold)}: refuses {rerank.correct_refusals} of "
+        f"{rerank.unanswerable} unanswerable and {rerank.false_refusals} of {rerank.answerable} "
+        f"answerable dev items\nvector threshold {_threshold(vector.threshold)}: refuses "
+        f"{vector.correct_refusals} of {vector.unanswerable} unanswerable and "
+        f"{vector.false_refusals} of {vector.answerable} answerable dev items\n"
+        f"report: {directory / 'calibration.md'}"
+        + (f"\nthresholds written to {write}" if write else "")
+        + ("\nPROVISIONAL: the dataset is not fully reviewed" if setup.provisional else "")
+    )
+
+
+def _threshold(value: float | None) -> str:
+    return "none" if value is None else f"{value:.4f}"
+
+
+def _progress(done: int, total: int) -> None:
+    typer.echo(f"  {done}/{total} items", err=True)
+
+
+@dataclass(frozen=True)
+class _EvalRun:
+    """What every eval run starts from: its items, config and provenance."""
+
+    created_at: datetime
+    kind: str
+    dataset: Path
+    split: Literal["test", "dev", "all"]
+    corpus_sha256: str
+    items: list[GoldenItem]
+    provisional: bool
+    eval_config: EvalConfig
+    settings: Settings
+    concurrency: int
+
+    @classmethod
+    def start(
+        cls,
+        data_dir: Path,
+        kind: str,
+        dataset: Path,
+        split: Literal["test", "dev", "all"],
+        config: Path,
+        concurrency: int,
+        limit: int | None,
+    ) -> "_EvalRun":
         loaded = load_dataset(dataset)
         corpus_sha256 = frozen_sha256(data_dir)
         if loaded.corpus_sha256 != corpus_sha256:
             raise ValueError(f"{dataset} was generated from another corpus; run lex-eval validate")
         items = loaded.select(None if split == "all" else split)[:limit]
-        eval_config = load_eval_config(config)
-        settings = Settings()
-        results, models = asyncio.run(
-            _retrieve(settings, eval_config, items, concurrency, max_cost_usd, cache)
-        )
-        run = RunInfo(
-            run_id=make_run_id(created_at, split, eval_config.name),
-            created_at=created_at,
-            command=_command(),
-            git=git_state(Path.cwd()),
-            dataset=str(dataset),
-            dataset_sha256=dataset_sha256(dataset),
-            corpus_sha256=corpus_sha256,
+        return cls(
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            kind=kind,
+            dataset=dataset,
             split=split,
-            config_name=eval_config.name,
-            config=eval_config.model_dump(mode="json"),
-            models=models,
+            corpus_sha256=corpus_sha256,
+            items=items,
+            provisional=any(item.review.status == "unreviewed" for item in items),
+            eval_config=load_eval_config(config),
+            settings=Settings(),
             concurrency=concurrency,
         )
-        report = build_report(run, len(items), results, aggregate(results))
-        directory = write_retrieval_report(report, reports_dir)
-    print_summary(report, directory, Console())
+
+    def info(self, models: dict[str, str]) -> RunInfo:
+        return RunInfo(
+            run_id=make_run_id(self.created_at, self.kind, self.split, self.eval_config.name),
+            created_at=self.created_at,
+            command=_command(),
+            git=git_state(Path.cwd()),
+            dataset=str(self.dataset),
+            dataset_sha256=dataset_sha256(self.dataset),
+            corpus_sha256=self.corpus_sha256,
+            split=self.split,
+            config_name=self.eval_config.name,
+            config=self.eval_config.model_dump(mode="json"),
+            models=models,
+            concurrency=self.concurrency,
+        )
 
 
-async def _retrieve(
-    settings: Settings,
-    eval_config: EvalConfig,
-    items: list[GoldenItem],
-    concurrency: int,
-    max_cost_usd: float,
-    cache: Path,
-) -> tuple[list[ItemResult], dict[str, str]]:
-    config = eval_config.retrieval
+type _SearchFn = Callable[[str, Sequence[Message]], Awaitable[RetrievalResult]]
+
+
+@asynccontextmanager
+async def _search(
+    setup: _EvalRun, max_cost_usd: float, cache: Path
+) -> AsyncIterator[tuple[_SearchFn, dict[str, str]]]:
+    """Query planning and retrieval as a live question gets them, with the eval config;
+    and the models that run."""
+    settings = setup.settings
+    config = setup.eval_config.retrieval
     models_config = load_models_config(settings.models_config)
     embedding = models_config.embedding(settings.embedding_model)
-    reranker_name = eval_config.reranker_model or settings.reranker_model
+    reranker_name = setup.eval_config.reranker_model or settings.reranker_model
     models = {
         "embedding": f"{embedding.fastembed_model}@{embedding.revision[:12]}",
         "reranker": reranker_name if config.rerank else "off",
@@ -385,16 +535,12 @@ async def _retrieve(
         plan = await plan_query(question, history, config=config, llm=llm, glossary=glossary)
         return await retriever.retrieve(plan)
 
-    def progress(done: int, total: int) -> None:
-        typer.echo(f"  {done}/{total} items", err=True)
-
     try:
-        results = await run_retrieval(items, search, concurrency=concurrency, on_done=progress)
+        yield search, models
     finally:
         await engine.dispose()
         if llm is not None:
             await llm.aclose()
-    return results, models
 
 
 def _command() -> str:

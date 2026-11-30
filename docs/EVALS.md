@@ -248,6 +248,32 @@ takes them from the cache. Latency percentiles come from this run's live measure
 only; with several items in flight, stages that share the CPU include queueing, so
 `lex search-bench` remains the latency measurement.
 
+## Calibrating the confidence gate
+
+Before generating, Lex refuses a question whose best retrieved chunk scores below a
+threshold (PLAN.md, section 6.3): the top cross-encoder score, or, when reranking did not
+run, the top cosine similarity, which has its own threshold. `lex-eval calibrate`
+(`make calibrate`) sets both on the **dev split only**:
+
+1. Every dev item, answerable or not, is retrieved as a live question would be, and its
+   signals are recorded: whether the rewrite kept it in scope, the top rerank score and
+   the top cosine.
+2. For each signal, the candidate thresholds are "none" and the midpoints between
+   consecutive observed scores. An item is refused at a threshold when the rewrite judged
+   it out of scope, retrieval found nothing, or its score is below the threshold.
+3. The threshold chosen refuses the most unanswerable items while refusing at most 5% of
+   the answerable ones (`--max-false-refusal`). Ties go to the lower threshold, which
+   refuses less. When out-of-scope rewrites alone refuse more than 5%, no threshold
+   qualifies and it stays unset.
+
+The run writes `calibration.md` and `.json` (the operating point of each signal and every
+item's scores) to `evals/reports/<run_id>/`, and `--write config/gate.yaml` records the
+thresholds with the run's ID and the reranker, embedding model and chunk set they were
+calibrated for. They apply only to that configuration; each experiment config calibrates
+its own. With 7 unanswerable and 33 answerable dev items, one item moves the refusal rates
+by 14 and 3 points respectively, so the operating point is coarse; the refusal metrics of
+Phase 9 are measured on the test split.
+
 ## Reproducing a run
 
 ```bash

@@ -1,0 +1,14 @@
+# The confidence gate (PLAN.md, section 6.3): refuse before generating when the best
+# retrieved chunk scores below a threshold. The thresholds are calibrated on the dev split
+# of the golden dataset by `lex-eval calibrate --write config/gate.yaml`, for the reranker,
+# embedding model and chunk set below, and apply only to that configuration.
+#
+# Not calibrated yet: null thresholds check nothing, so only out-of-scope questions and
+# the model's own INSUFFICIENT_SOURCES reply are refused.
+reranker_model: bge-reranker-base
+embedding_model: bge-base-en-v1.5
+chunk_set: structural-v1
+thresholds:
+  rerank: null
+  vector: null
+calibrated_by: null

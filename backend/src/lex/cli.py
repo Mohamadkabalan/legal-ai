@@ -4,8 +4,9 @@ import asyncio
 import os
 import random
 import time
+import uuid
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,10 @@ from lex.core.settings import CliSettings, LLMSettings, Settings
 from lex.db.engine import create_engine
 from lex.embeddings.base import Embedder
 from lex.embeddings.local import LocalEmbedder
+from lex.generation.events import Delta, Done, Failure, Meta, Refusal, Reset, SourceRef, Sources
+from lex.generation.gate import load_gate_config
+from lex.generation.memory import PostgresConversationStore
+from lex.generation.pipeline import AnswerPipeline
 from lex.ingest.chunking import CHUNK_SETS
 from lex.ingest.document import ParsedDocument, UnitKind
 from lex.ingest.fetch import FetchError, FetchResult, SourceClient, fetch_sources, new_http_client
@@ -39,7 +44,8 @@ from lex.ingest.sources import (
 from lex.llm.client import LLMClient
 from lex.llm.errors import LLMError
 from lex.llm.factory import MissingAPIKeyError, build_provider
-from lex.llm.types import Completion, Done, LLMRequest, Message, TextDelta
+from lex.llm.types import Completion, LLMRequest, Message, TextDelta
+from lex.llm.types import Done as StreamDone
 from lex.retrieval.config import ChunkKind, Filters, RetrievalConfig, SearchMode
 from lex.retrieval.glossary import Glossary
 from lex.retrieval.query import plan_query
@@ -49,7 +55,7 @@ from lex.retrieval.retriever import RetrievalError, RetrievalResult, Retriever
 from lex.retrieval.store import PostgresCorpus
 
 app = typer.Typer(
-    help="Lex corpus, retrieval and LLM tools.", no_args_is_help=True, add_completion=False
+    help="Lex corpus, retrieval, answer and LLM tools.", no_args_is_help=True, add_completion=False
 )
 
 _KIND_ORDER: tuple[UnitKind, ...] = (
@@ -292,7 +298,7 @@ async def _smoke(llm: LLMClient) -> list[tuple[str, str, Completion, float | Non
         ):
             if isinstance(event, TextDelta) and first_token is None:
                 first_token = time.monotonic() - started
-            elif isinstance(event, Done):
+            elif isinstance(event, StreamDone):
                 streamed = event.completion
     finally:
         await llm.aclose()
@@ -396,6 +402,121 @@ def search_bench(
         f"{reranking}\n{os.cpu_count()} CPUs, load average {load:.1f} at the start\n"
     )
     typer.echo(latency_table(results[1:]))
+
+
+@app.command()
+def ask(
+    question: Annotated[str, typer.Argument(help="The question, as a user would ask it.")],
+    conversation: Annotated[
+        uuid.UUID | None,
+        typer.Option(help="Continue this conversation (its ID is printed after each answer)."),
+    ] = None,
+    regulation: Annotated[
+        list[str] | None,
+        typer.Option(
+            help=f"Answer from this regulation only: {' or '.join(get_args(Regulation))}."
+        ),
+    ] = None,
+    rerank: _Rerank = True,
+) -> None:
+    """Answer a question with citations, streamed as it is written.
+
+    Billed: one rewrite and one or two generation calls (a few cents with Claude Opus 5.5).
+    Needs the database with an ingested corpus; the conversation is stored there.
+    """
+    with _user_errors():
+        filters = Filters.model_validate({"regulations": regulation or ()})
+        failed = asyncio.run(
+            _ask(Settings(), RetrievalConfig(rerank=rerank), question, conversation, filters)
+        )
+    if failed:
+        raise typer.Exit(1)
+
+
+async def _ask(
+    settings: Settings,
+    config: RetrievalConfig,
+    question: str,
+    conversation_id: uuid.UUID | None,
+    filters: Filters,
+) -> bool:
+    """Run the answer pipeline and print its events; True if it failed."""
+    models = load_models_config(settings.models_config)
+    llm = LLMClient(build_provider(settings, models.llm))
+    embedder = LocalEmbedder(models.embedding(settings.embedding_model), settings.model_cache_dir)
+    reranker = (
+        LocalReranker(models.reranker(settings.reranker_model), settings.model_cache_dir)
+        if config.rerank
+        else None
+    )
+    thresholds = load_gate_config(settings.gate_config).thresholds_for(
+        reranker_model=settings.reranker_model,
+        embedding_model=settings.embedding_model,
+        chunk_set=config.chunk_set,
+    )
+    engine = create_engine(settings.database_url.get_secret_value())
+    pipeline = AnswerPipeline(
+        llm=llm,
+        retriever=Retriever(PostgresCorpus(engine, config), embedder, reranker, config),
+        glossary=Glossary.load(),
+        config=config,
+        thresholds=thresholds,
+        store=PostgresConversationStore(engine),
+    )
+    sources: dict[str, SourceRef] = {}
+    conversation = conversation_id
+    try:
+        async for event in pipeline.answer(
+            question, conversation_id=conversation_id, filters=filters
+        ):
+            match event:
+                case Meta():
+                    conversation = event.conversation_id
+                    if event.degraded:
+                        typer.echo(f"(degraded: {', '.join(event.degraded)})", err=True)
+                case Sources():
+                    sources = {s.handle: s for s in event.sources}
+                case Delta():
+                    typer.echo(event.text, nl=False)
+                case Reset():
+                    typer.echo("\n\n(no valid citations: the answer is regenerated)\n")
+                case Refusal():
+                    typer.echo(f"Not answered ({event.code}): {event.message}")
+                    if event.nearest_sources:
+                        typer.echo("\nClosest sources:")
+                        typer.echo(_source_lines(event.nearest_sources))
+                case Done():
+                    if event.answer is not None:
+                        cited = [sources[c.handle] for c in event.answer.citations]
+                        typer.echo(f"\n\nSources:\n{_source_lines(cited)}")
+                    typer.echo(f"\n{_usage_line(event)}", err=True)
+                case Failure():
+                    typer.echo(f"error: {event.code}: {event.message}", err=True)
+                    return True
+    finally:
+        await engine.dispose()
+        await llm.aclose()
+    if conversation is not None:
+        typer.echo(f'Continue with: lex ask --conversation {conversation} "..."', err=True)
+    return False
+
+
+def _source_lines(sources: Sequence[SourceRef]) -> str:
+    return "\n".join(
+        f"  [{s.handle}] {s.citation_label} ({s.document}, version of {s.version_date})\n"
+        f"       {s.official_url}"
+        for s in sources
+    )
+
+
+def _usage_line(done: Done) -> str:
+    latency = done.latency_ms
+    first = f", first text after {latency['ttft'] / 1000:.1f} s" if "ttft" in latency else ""
+    model = f"{done.model}, " if done.model else ""
+    return (
+        f"{model}{done.usage.input_tokens} tokens in, {done.usage.output_tokens} out, "
+        f"${done.cost_usd:.4f}, {latency['total'] / 1000:.1f} s{first}"
+    )
 
 
 def _article_range(text: str) -> tuple[int, int]:
