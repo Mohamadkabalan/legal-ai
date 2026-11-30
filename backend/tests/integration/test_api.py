@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from httpx import ASGITransport, AsyncClient, Response
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -17,7 +18,7 @@ from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from lex.api.app import create_app
-from lex.api.routes.query import FAILURE_MESSAGES
+from lex.api.routes.query import FAILURE_MESSAGES, to_sse
 from lex.api.services import Models, Services
 from lex.core.settings import Settings
 from lex.core.telemetry import configure_tracing
@@ -175,6 +176,36 @@ async def test_a_query_streams_meta_sources_deltas_and_done(
     assert generate["llm.prompt_template.version"] == "generate-v1"
     assert "input.value" not in generate  # content capture is off outside dev
     assert (finished["lex.query"].attributes or {})["lex.outcome"] == "answer"
+
+
+VOLATILE = {"request_id", "conversation_id", "message_id", "latency_ms"}
+
+
+def stable(data: Any) -> Any:
+    """Event data without the fields that differ between any two runs."""
+    if isinstance(data, dict):
+        return {k: stable(v) for k, v in data.items() if k not in VOLATILE}
+    if isinstance(data, list):
+        return [stable(v) for v in data]
+    return data
+
+
+async def test_the_api_and_the_in_process_pipeline_emit_equivalent_events(api: Api) -> None:
+    """The eval harness calls the pipeline in process; the API streams it. Same events."""
+    script = [rewrite(), "Keep records of every processing operation [S1]."]
+    question = "What records do we need to keep?"
+    api.llm.replies.extend(script)
+    _, over_http = await api.ask(question)
+    api.llm.replies.extend(script)
+    answerer = api.services.answerer
+    assert answerer is not None
+
+    in_process = [to_sse(event) async for event in answerer.answer(question)]
+
+    assert [(sse.event, stable(jsonable_encoder(sse.data))) for sse in in_process] == [
+        (name, stable(data)) for name, data in over_http
+    ]
+    assert [name for name, _ in over_http][-1] == "done"
 
 
 async def test_the_source_view_highlights_exactly_the_cited_chunk(api: Api) -> None:

@@ -114,3 +114,22 @@ def percentile(values: Sequence[float], q: float) -> float | None:
     if not values:
         return None
     return float(np.percentile(np.asarray(values, dtype=float), q))
+
+
+def bootstrap_ratio(numerators: Sequence[float], denominators: Sequence[float]) -> Estimate | None:
+    """``sum(numerators) / sum(denominators)`` (a micro-average, such as the share of all
+    (claim, citation) pairs that are supported), with a bootstrap CI that resamples the
+    items, so pairs from one answer stay together. ``n`` counts the items."""
+    if len(numerators) != len(denominators):
+        raise ValueError("numerators and denominators differ in length")
+    num = np.asarray(numerators, dtype=float)
+    den = np.asarray(denominators, dtype=float)
+    if not len(den) or den.sum() == 0:
+        return None
+    rng = np.random.default_rng(BOOTSTRAP_SEED)
+    indices = rng.integers(0, len(den), size=(BOOTSTRAP_RESAMPLES, len(den)))
+    sums, totals = num[indices].sum(axis=1), den[indices].sum(axis=1)
+    ratios = sums[totals > 0] / totals[totals > 0]
+    alpha = (1 - CONFIDENCE) / 2
+    low, high = np.quantile(ratios, [alpha, 1 - alpha])
+    return Estimate(float(num.sum() / den.sum()), float(low), float(high), len(den))

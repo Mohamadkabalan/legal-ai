@@ -66,10 +66,15 @@ class LLMClient:
     async def aclose(self) -> None:
         await self.provider.aclose()
 
-    async def structured[T: BaseModel](self, request: LLMRequest, schema: type[T]) -> Structured[T]:
+    async def structured[T: BaseModel](
+        self, request: LLMRequest, schema: type[T], *, sample: int = 0
+    ) -> Structured[T]:
+        """One structured call. ``sample`` > 0 asks for a fresh answer to a request that
+        may already be cached: it has its own cache entry, so repeating the same sample is
+        still served from the cache (how judge self-consistency is measured)."""
         role = self.provider.config.roles[request.role]
         schema_json = json.dumps(schema.model_json_schema(), sort_keys=True)
-        key = self._key("structured", request, role, schema_json)
+        key = self._key("structured", request, role, schema_json, sample)
         hit = await self._cached(key, request)
         if hit is not None:
             completion, payload = hit
@@ -209,18 +214,26 @@ class LLMClient:
             await asyncio.shield(self._ledger.settle(reservation, settlement))
 
     def _key(
-        self, kind: str, request: LLMRequest, role: RoleConfig, schema_json: str | None
+        self,
+        kind: str,
+        request: LLMRequest,
+        role: RoleConfig,
+        schema_json: str | None,
+        sample: int = 0,
     ) -> str:
-        return cache_key(
-            kind=kind,
-            provider=self.provider.name,
-            model=role.model,
-            effort=role.effort,
-            max_tokens=role.max_tokens,
-            fallbacks=list(self.provider.config.fallbacks),
-            request=request.model_dump(mode="json"),
-            schema=schema_json,
-        )
+        parts: dict[str, Any] = {
+            "kind": kind,
+            "provider": self.provider.name,
+            "model": role.model,
+            "effort": role.effort,
+            "max_tokens": role.max_tokens,
+            "fallbacks": list(self.provider.config.fallbacks),
+            "request": request.model_dump(mode="json"),
+            "schema": schema_json,
+        }
+        if sample:  # left out for sample 0, so existing cache entries keep their keys
+            parts["sample"] = sample
+        return cache_key(**parts)
 
     async def _cached(
         self, key: str, request: LLMRequest

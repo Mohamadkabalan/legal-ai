@@ -29,6 +29,23 @@ from lex.core.settings import CliSettings, ModelSettings, Settings
 from lex.db.engine import create_engine
 from lex.embeddings.local import LocalEmbedder
 from lex.evals import generate as gen
+from lex.evals.agreement import (
+    LABELS_DIR,
+    SAMPLE_SIZE,
+    SelfConsistency,
+    build_agreement,
+    judged_pairs,
+    label,
+    labels_path,
+    load_labels,
+    self_consistency,
+    write_agreement,
+)
+from lex.evals.answer_report import build_report as build_answer_report
+from lex.evals.answer_report import load_report as load_answer_report
+from lex.evals.answer_report import print_summary as print_answer_summary
+from lex.evals.answer_report import write_report as write_answer_report
+from lex.evals.answers import AnswerItem, Harness, InjectionRun, run_answers
 from lex.evals.budget import RunBudget
 from lex.evals.calibrate import (
     DEFAULT_MAX_FALSE_REFUSAL,
@@ -58,11 +75,13 @@ from lex.evals.dataset import (
 )
 from lex.evals.generation_report import build_report as build_generation_report
 from lex.evals.generation_report import render_markdown as render_generation_markdown
+from lex.evals.judges import RUBRICS, Judges, Rubrics
 from lex.evals.report import RunInfo, build_report, git_state, make_run_id, print_summary
 from lex.evals.report import write_report as write_retrieval_report
 from lex.evals.retrieval import ItemResult, aggregate, run_retrieval
 from lex.evals.review import review as run_review
 from lex.evals.seeds import Seed, load_pairs, plan_seeds
+from lex.generation.gate import Thresholds, load_gate_config
 from lex.llm.cache import LLMCache
 from lex.llm.client import LLMClient
 from lex.llm.errors import LLMError
@@ -426,6 +445,153 @@ def calibrate(
     )
 
 
+_Judge = Annotated[
+    bool, typer.Option(help="Score answers with the LLM judges (billed); off: refusals only.")
+]
+
+
+@app.command()
+def run(
+    ctx: typer.Context,
+    dataset: _Dataset = _DATASET,
+    split: _Split = "test",
+    config: _Config = _DEFAULT_CONFIG,
+    judge: _Judge = True,
+    injection: Annotated[
+        bool, typer.Option(help="Also run the 5 synthetic injection runs (poisoned sources).")
+    ] = True,
+    rubrics: Annotated[Path, typer.Option(help="The judges' rubrics.")] = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    cache: _Cache = _CACHE,
+    reports_dir: _Reports = _REPORTS,
+    limit: _Limit = None,
+) -> None:
+    """Answer every item with the live pipeline and score the answers (billed).
+
+    Faithfulness, citation accuracy and validity, gold citations, correctness, refusal
+    rates, injection robustness, cost and latency, with 95% CIs; and the retrieval
+    metrics of the rankings the answers used. Needs the database with the ingested
+    corpus and an API key. Calls are cached, so an immediate re-run spends nothing.
+    """
+    with _user_errors():
+        setup = _EvalRun.start(ctx.obj, "eval", dataset, split, config, concurrency, limit)
+        loaded_rubrics = Rubrics.load(rubrics) if judge else None
+
+        async def go() -> tuple[
+            tuple[list[AnswerItem], list[InjectionRun]], dict[str, str], Decimal
+        ]:
+            async with _harness(setup, max_cost_usd, cache, loaded_rubrics) as (
+                harness,
+                models,
+                budget,
+            ):
+                results = await run_answers(
+                    setup.items,
+                    harness,
+                    concurrency=concurrency,
+                    synthetic=injection,
+                    on_done=_progress,
+                )
+            return results, models, budget.spent_usd
+
+        (items, runs), models, spent = asyncio.run(go())
+        report = build_answer_report(setup.info(models), items, runs, spent_usd=spent, judged=judge)
+        directory = write_answer_report(report, reports_dir)
+    print_answer_summary(report, directory, Console())
+
+
+class _LabelTerminal:
+    def show(self, text: str) -> None:
+        typer.echo(text)
+
+    def ask(self, prompt: str) -> str:
+        return str(typer.prompt(prompt, default="", show_default=False))
+
+
+_Run = Annotated[str, typer.Option("--run", help="The run ID (a directory under --reports-dir).")]
+_LabelsDir = Annotated[Path, typer.Option(help="Where the labels are kept.")]
+
+
+@app.command(name="label")
+def label_command(
+    run_id: _Run,
+    reports_dir: _Reports = _REPORTS,
+    labels_dir: _LabelsDir = LABELS_DIR,
+    labeller: Annotated[
+        str | None, typer.Option(help="Recorded with each label (default: git user.name).")
+    ] = None,
+    size: Annotated[int, typer.Option(min=1, help="Items in the sample.")] = SAMPLE_SIZE,
+) -> None:
+    """Label a sample of a run's answers by hand, blind to the judges' verdicts.
+
+    Each label is saved as soon as it is given; run the command again to resume.
+    """
+    with _user_errors():
+        report = load_answer_report(reports_dir / run_id / "report.json")
+        path = labels_path(run_id, labels_dir)
+        labelled, left = label(report, path, labeller or _reviewer(), _LabelTerminal(), size=size)
+    typer.echo(f"{labelled} labelled in this session, {left} left; labels in {path}")
+
+
+@app.command()
+def agreement(
+    run_id: _Run,
+    reports_dir: _Reports = _REPORTS,
+    labels_dir: _LabelsDir = LABELS_DIR,
+    consistency: Annotated[
+        bool,
+        typer.Option(
+            "--self-consistency/--no-self-consistency",
+            help="Re-run both judges twice on the labelled items (billed).",
+        ),
+    ] = True,
+    rubrics: Annotated[Path, typer.Option(help="The judges' rubrics.")] = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    cache: _Cache = _CACHE,
+) -> None:
+    """Compare the judges with the hand labels: agreement, Cohen's κ, confusion matrices,
+    and the judges' self-consistency. Writes agreement.md next to the run's report."""
+    with _user_errors():
+        directory = reports_dir / run_id
+        report = load_answer_report(directory / "report.json")
+        path = labels_path(run_id, labels_dir)
+        labels = load_labels(path)
+        if not labels:
+            raise ValueError(f"no labels in {path}; run lex-eval label --run {run_id} first")
+        measured = None
+        if consistency:
+            items = [item for item, _ in judged_pairs(report, labels)]
+            measured = asyncio.run(
+                _self_consistency(items, Rubrics.load(rubrics), max_cost_usd, cache, concurrency)
+            )
+        result = build_agreement(report, labels, path, measured)
+        written = write_agreement(result, directory)
+    f, c = result.faithfulness.kappa, result.correctness.kappa
+    typer.echo(
+        f"{result.labelled} labelled items; faithfulness κ "
+        f"{'undefined' if f is None else f'{f.mean:.3f}'}, correctness κ (linear-weighted) "
+        f"{'undefined' if c is None else f'{c.mean:.3f}'}\nreport: {written}"
+    )
+
+
+async def _self_consistency(
+    items: Sequence[AnswerItem],
+    rubrics: Rubrics,
+    max_cost_usd: float,
+    cache: Path,
+    concurrency: int,
+) -> SelfConsistency:
+    settings = ModelSettings()
+    provider = build_provider(settings, load_models_config(settings.models_config).llm)
+    llm = LLMClient(provider, ledger=RunBudget(Decimal(str(max_cost_usd))), cache=LLMCache(cache))
+    try:
+        return await self_consistency(items, Judges(llm, rubrics), concurrency=concurrency)
+    finally:
+        await llm.aclose()
+
+
 def _threshold(value: float | None) -> str:
     return "none" if value is None else f"{value:.4f}"
 
@@ -541,6 +707,64 @@ async def _search(
         await engine.dispose()
         if llm is not None:
             await llm.aclose()
+
+
+@asynccontextmanager
+async def _harness(
+    setup: _EvalRun, max_cost_usd: float, cache: Path, rubrics: Rubrics | None
+) -> AsyncIterator[tuple[Harness, dict[str, str], RunBudget]]:
+    """The answer pipeline as the API runs it, with the eval config; the judges; the
+    models that run; and the run's spend ledger."""
+    settings = setup.settings
+    config = setup.eval_config.retrieval
+    models_config = load_models_config(settings.models_config)
+    embedding = models_config.embedding(settings.embedding_model)
+    reranker_name = setup.eval_config.reranker_model or settings.reranker_model
+    provider = build_provider(settings, models_config.llm)
+    roles = provider.config.roles
+    gate = load_gate_config(settings.gate_config)
+    thresholds = gate.thresholds_for(
+        reranker_model=reranker_name,
+        embedding_model=settings.embedding_model,
+        chunk_set=config.chunk_set,
+    )
+    models = {
+        "embedding": f"{embedding.fastembed_model}@{embedding.revision[:12]}",
+        "reranker": reranker_name if config.rerank else "off",
+        "rewrite": roles["rewrite"].model if config.rewrite else "off",
+        "generate": roles["generate"].model,
+        "judge": roles["judge"].model if rubrics is not None else "off",
+        "gate": gate.calibrated_by
+        if thresholds != Thresholds() and gate.calibrated_by
+        else "uncalibrated",
+    }
+    budget = RunBudget(Decimal(str(max_cost_usd)))
+    llm = LLMClient(provider, ledger=budget, cache=LLMCache(cache))
+    reranker = (
+        LocalReranker(models_config.reranker(reranker_name), settings.model_cache_dir)
+        if config.rerank
+        else None
+    )
+    engine = create_engine(settings.database_url.get_secret_value())
+    retriever = Retriever(
+        PostgresCorpus(engine, config),
+        LocalEmbedder(embedding, settings.model_cache_dir),
+        reranker,
+        config,
+    )
+    harness = Harness(
+        llm=llm,
+        retriever=retriever,
+        glossary=Glossary.load(),
+        config=config,
+        thresholds=thresholds,
+        judges=Judges(llm, rubrics) if rubrics is not None else None,
+    )
+    try:
+        yield harness, models, budget
+    finally:
+        await engine.dispose()
+        await llm.aclose()
 
 
 def _command() -> str:

@@ -7,9 +7,12 @@ from typer.testing import CliRunner
 
 from lex.embeddings.fake import FakeEmbedder
 from lex.evals import cli
+from lex.evals.agreement import labellable, sample_for_labelling
+from lex.evals.answer_report import write_report
 from lex.evals.corpus import Corpus
 from lex.evals.dataset import Dataset, Review, load_dataset, save_dataset
 from tests.unit.evals.fakes import EchoGenerator
+from tests.unit.evals.records import answered, report
 from tests.unit.evals.samples import full_set
 
 runner = CliRunner()
@@ -128,3 +131,39 @@ def test_retrieval_refuses_a_dataset_from_another_corpus(tmp_path: Path, data_di
 
     assert result.exit_code == 1
     assert "was generated from another corpus; run lex-eval validate" in result.stderr
+
+
+def test_label_then_agreement_without_self_consistency(tmp_path: Path) -> None:
+    built = report([answered("a", "CORRECT"), answered("b", "INCORRECT", "UNSUPPORTED")])
+    reports = tmp_path / "reports"
+    write_report(built, reports)
+    run_id = built.run.run_id
+    common = ["--run", run_id, "--reports-dir", str(reports), "--labels-dir", str(tmp_path)]
+    # Label both the way the judges did.
+    keys = {"a": "y\nc\n\n", "b": "n\ni\nnote\n"}
+    typed = "".join(keys[i.id] for i in sample_for_labelling(labellable(built)))
+
+    labelled = runner.invoke(cli.app, ["label", *common, "--labeller", "Me"], input=typed)
+
+    assert labelled.exit_code == 0, labelled.output
+    assert "2 labelled in this session, 0 left" in labelled.stdout
+    assert "INCORRECT" not in labelled.stdout  # blind
+    agreed = runner.invoke(cli.app, ["agreement", *common, "--no-self-consistency"])
+    assert agreed.exit_code == 0, agreed.output
+    assert "2 labelled items; faithfulness κ 1.000" in agreed.stdout
+    text = (reports / run_id / "agreement.md").read_text()
+    assert "Incomplete" in text
+
+
+def test_agreement_needs_labels(tmp_path: Path) -> None:
+    built = report([answered("a")])
+    write_report(built, tmp_path)
+
+    result = runner.invoke(
+        cli.app,
+        ["agreement", "--run", built.run.run_id, "--reports-dir", str(tmp_path),
+         "--labels-dir", str(tmp_path), "--no-self-consistency"],
+    )  # fmt: skip
+
+    assert result.exit_code == 1
+    assert "no labels in" in result.output

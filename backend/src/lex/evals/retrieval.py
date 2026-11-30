@@ -9,7 +9,7 @@ have no expected sources and are left to the answer evals (Phase 9).
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -38,6 +38,7 @@ KEPT_RANKS = 10
 """Retrieved chunks kept per item in the report."""
 
 type Scores = dict[str, float]
+type StageScores = dict[Stage, dict[Level, Scores | None]]
 type Search = Callable[[str, Sequence[Message]], Awaitable[RetrievalResult]]
 
 
@@ -70,21 +71,31 @@ class ItemResult(BaseModel):
     expected_sources: list[list[str]]
     final: list[RetrievedChunk]
     fused: list[RetrievedChunk]
-    scores: dict[Stage, dict[Level, Scores | None]]
+    scores: StageScores
     """``None`` for a level that does not apply to the item."""
     timings_ms: dict[str, float]
     rewrite: RewriteCall | None
 
 
-def score_item(item: GoldenItem, result: RetrievalResult) -> ItemResult:
-    rankings: dict[Stage, tuple[Ranked, ...]] = {"final": result.ranked, "fused": result.fused}
-    scores: dict[Stage, dict[Level, Scores | None]] = {}
+def stage_scores(item: GoldenItem, result: RetrievalResult | None) -> StageScores:
+    """Both rankings scored at both levels; ``None`` for a level that does not apply.
+    Without a result (the question was refused before retrieval), every score is 0."""
+    rankings: dict[Stage, tuple[Ranked, ...]] = {
+        "final": result.ranked if result else (),
+        "fused": result.fused if result else (),
+    }
+    scores: StageScores = {}
     for stage, ranked in rankings.items():
         refs = [r.chunk.refs for r in ranked]
         scores[stage] = {}
         for level in LEVELS:
             groups = groups_at(item.expected_sources, level)
             scores[stage][level] = None if groups is None else retrieval_scores(refs, groups)
+    return scores
+
+
+def score_item(item: GoldenItem, result: RetrievalResult) -> ItemResult:
+    scores = stage_scores(item, result)
     rewrite = result.plan.rewrite
     return ItemResult(
         id=item.id,
@@ -147,6 +158,16 @@ async def run_retrieval(
 type MetricTable = dict[Stage, dict[Level, dict[str, Estimate | None]]]
 
 
+class Scored(Protocol):
+    """An item with retrieval scores: a retrieval eval result, or an answer eval item."""
+
+    @property
+    def category(self) -> Category: ...
+
+    @property
+    def scores(self) -> StageScores: ...
+
+
 class Aggregates(BaseModel):
     overall: MetricTable
     by_category: dict[Category, MetricTable]
@@ -154,7 +175,7 @@ class Aggregates(BaseModel):
     """final minus fused, paired over the same items: what reranking adds."""
 
 
-def aggregate(results: Sequence[ItemResult]) -> Aggregates:
+def aggregate(results: Sequence[Scored]) -> Aggregates:
     categories = list(dict.fromkeys(r.category for r in results))
     return Aggregates(
         overall=_table(results),
@@ -168,7 +189,7 @@ def aggregate(results: Sequence[ItemResult]) -> Aggregates:
     )
 
 
-def _table(results: Sequence[ItemResult]) -> MetricTable:
+def _table(results: Sequence[Scored]) -> MetricTable:
     return {
         stage: {
             level: {
@@ -184,7 +205,7 @@ def _table(results: Sequence[ItemResult]) -> MetricTable:
 
 
 def _paired(
-    results: Sequence[ItemResult], level: Level, metric: str
+    results: Sequence[Scored], level: Level, metric: str
 ) -> tuple[list[float], list[float]]:
     final, fused = [], []
     for r in results:

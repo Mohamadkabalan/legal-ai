@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from lex.llm.types import Usage
+from lex.llm.types import Completion, Usage
 
 RefusalCode = Literal["out_of_scope", "low_confidence", "no_support", "provider_refusal"]
 
@@ -109,6 +109,9 @@ class Done:
     for the stages that ran."""
     model: str | None = None
     """The model that served the answer."""
+    completions: tuple[Completion, ...] = ()
+    """Every LLM call of the run (rewrite, generation, regeneration), with whether it came
+    from the cache: the eval harness reports spend and live latency from them."""
 
 
 @dataclass(frozen=True)

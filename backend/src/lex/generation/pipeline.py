@@ -485,6 +485,7 @@ class _Run:
             cost_usd=self.cost(),
             latency_ms=self.latency(),
             model=self.model,
+            completions=tuple(self.completions),
         )
 
     def retrieval_record(self) -> dict[str, Any] | None:

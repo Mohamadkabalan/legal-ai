@@ -196,9 +196,15 @@ No dataset has been generated yet.
 | `make review` | Review it item by item: approve, edit, reject or annotate |
 | `make eval-retrieval` | recall@5, recall@10 and MRR@10 with 95% intervals on the test split (needs `make up && make ingest`) |
 | `make calibrate ARGS="--write config/gate.yaml"` | Calibrate the confidence gate's thresholds on the dev split |
+| `make eval` | Answer the test split with the live pipeline and score it: faithfulness, citation accuracy and validity, correctness, refusal rates, injection robustness, cost and latency, plus retrieval metrics (billed; an immediate re-run comes from the cache and costs nothing) |
+| `make label RUN=<run_id>` | Label 30 of the run's answers by hand, blind to the judges (resumable) |
+| `make agreement RUN=<run_id>` | Compare the judges with your labels (Cohen's κ) and measure their self-consistency |
 
 Reports go to `evals/reports/<run_id>/` with their provenance (git SHA, dataset and corpus
-hashes, config, models, command). Answer metrics arrive in Phase 9.
+hashes, config, models, command). Faithfulness and correctness are scored by LLM judges
+whose rubrics are in [evals/rubrics](evals/rubrics/); their agreement with human labels is
+published only once the labelling is done. **No results are published yet:** the dataset
+has not been generated.
 
 Architecture decisions are recorded in [docs/adr](docs/adr/).
 

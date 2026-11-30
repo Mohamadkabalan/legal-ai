@@ -10,7 +10,7 @@ LEX_EVAL := uv run --project $(BACKEND) lex-eval
 LEX_EVAL_ENV := uv run --project $(BACKEND) --env-file .env lex-eval
 
 .PHONY: help up down logs dev migrate fetch ingest llm-smoke search-bench dataset validate-dataset \
-	review eval-retrieval calibrate ask test lint fmt
+	review eval-retrieval calibrate eval label agreement ask test lint fmt
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-17s %s\n", $$1, $$2}'
@@ -61,6 +61,15 @@ eval-retrieval: .env ## Retrieval metrics on the test split (needs make up and m
 
 calibrate: .env ## Calibrate the confidence gate on the dev split (ARGS="--write config/gate.yaml")
 	$(LEX_EVAL_ENV) calibrate $(ARGS)
+
+eval: .env ## Answer and retrieval metrics on the test split (billed: an estimated $11 uncached; ARGS=--limit 5)
+	$(LEX_EVAL_ENV) run $(ARGS)
+
+label: ## Label 30 answers of a run by hand, blind to the judges (RUN=<run_id>; resumable)
+	$(LEX_EVAL) label --run $(RUN) $(ARGS)
+
+agreement: .env ## Judge agreement with the labels, and judge self-consistency (billed; RUN=<run_id>)
+	$(LEX_EVAL_ENV) agreement --run $(RUN) $(ARGS)
 
 ask: ## Answer a question with citations in the running stack (billed: a few cents; Q="...")
 	docker compose exec -T api lex ask "$(Q)" $(ARGS)
