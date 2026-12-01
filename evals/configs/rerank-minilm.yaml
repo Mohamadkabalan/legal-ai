@@ -1,0 +1,6 @@
+# Experiment (c): the smaller cross-encoder. Retrieval metrics only.
+name: rerank-minilm
+description: ms-marco-MiniLM-L-12-v2 instead of bge-reranker-base; otherwise the default config.
+reranker_model: ms-marco-minilm-l-12-v2
+retrieval:
+  rerank_timeout_s: 600

@@ -1,0 +1,7 @@
+# Experiment (d): no LLM rewrite; the question is searched as asked. Retrieval only.
+name: rewrite-off
+description: No query rewrite; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  rewrite: false
+  rerank_timeout_s: 600

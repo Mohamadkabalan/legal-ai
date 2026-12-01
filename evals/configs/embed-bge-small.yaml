@@ -1,0 +1,8 @@
+# Experiment (d): bge-small-en-v1.5 embeddings. Retrieval only.
+# Needs: lex embed --model bge-small-en-v1.5
+name: embed-bge-small
+description: bge-small-en-v1.5 embeddings; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  embedding_model: bge-small-en-v1.5
+  rerank_timeout_s: 600

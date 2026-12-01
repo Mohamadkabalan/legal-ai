@@ -3,7 +3,7 @@
 import pytest
 
 from lex.embeddings.fake import WordTokenizer
-from lex.ingest.chunking import CHUNK_SETS, chunker
+from lex.ingest.chunking import CHUNK_SETS, EXPERIMENT_CHUNK_SETS, NoPrefixChunker, chunker
 from lex.ingest.chunking.base import ChunkDraft, UnitIndex
 from lex.ingest.chunking.fixed import FixedChunker
 from lex.ingest.chunking.structural import StructuralChunker
@@ -227,3 +227,27 @@ def test_guidance_paragraphs_and_text_outside_them_are_chunked() -> None:
         ("doc/para-2", "2. The second paragraph.", "guidance"),
     ]
     assert chunks[1].context_prefix == "Doc > Section 1 Introduction > 1"
+
+
+def test_the_no_prefix_chunk_set_is_structural_without_prefixes() -> None:
+    doc = document(
+        chapter(
+            "III",
+            article("17", parag("1", alinea("First rule.")) + parag("2", alinea("Second rule."))),
+        )
+    )
+    with_prefix = StructuralChunker(TOKENIZER).chunk(doc)
+
+    drafts = chunker(NoPrefixChunker.name, TOKENIZER).chunk(doc)
+
+    assert NoPrefixChunker.name in EXPERIMENT_CHUNK_SETS
+    assert NoPrefixChunker.name not in CHUNK_SETS  # built only when asked for
+    assert [d.key for d in drafts] == [
+        d.key.replace("structural-v1:", "structural-noprefix-v1:") for d in with_prefix
+    ]
+    assert all(d.context_prefix == "" and d.chunk_set == NoPrefixChunker.name for d in drafts)
+    assert [(d.char_start, d.char_end, d.refs) for d in drafts] == [
+        (d.char_start, d.char_end, d.refs) for d in with_prefix
+    ]
+    assert [d.embedding_input for d in drafts] == [d.text for d in with_prefix]
+    assert [d.token_count for d in drafts] == [TOKENIZER.count(d.text) for d in drafts]

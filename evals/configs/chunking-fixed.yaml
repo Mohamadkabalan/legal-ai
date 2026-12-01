@@ -1,0 +1,7 @@
+# Experiment (a): fixed 500-character windows instead of the structural chunks.
+name: chunking-fixed
+description: The fixed-500-v1 chunk set; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  chunk_set: fixed-500-v1
+  rerank_timeout_s: 600

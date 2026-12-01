@@ -1,0 +1,16 @@
+# The CI regression gate's thresholds (PLAN.md, section 8.10): per metric, the largest
+# drop from the baseline (for false_refusal, the largest rise) that still passes.
+# Written by `lex-eval variance --write` from repeated uncached runs of the CI subset:
+# max(2 sigma, one item's worth), rounded up. null: not calibrated, reported only.
+max_change:
+  recall@5: null
+  mrr@10: null
+  faithfulness: null
+  citation_accuracy: null
+  correct: null
+  correct_refusal: null
+  false_refusal: null
+calibrated_by: null
+calibrated_at: null
+subset_sha256: null
+sigma: null

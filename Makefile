@@ -10,7 +10,8 @@ LEX_EVAL := uv run --project $(BACKEND) lex-eval
 LEX_EVAL_ENV := uv run --project $(BACKEND) --env-file .env lex-eval
 
 .PHONY: help up down logs dev migrate fetch ingest llm-smoke search-bench dataset validate-dataset \
-	review eval-retrieval calibrate eval label agreement ask test lint fmt
+	review eval-retrieval calibrate eval label agreement experiments ci-subset eval-fast baseline \
+	gate variance ask test lint fmt
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-17s %s\n", $$1, $$2}'
@@ -70,6 +71,24 @@ label: ## Label 30 answers of a run by hand, blind to the judges (RUN=<run_id>; 
 
 agreement: .env ## Judge agreement with the labels, and judge self-consistency (billed; RUN=<run_id>)
 	$(LEX_EVAL_ENV) agreement --run $(RUN) $(ARGS)
+
+experiments: .env ## The pre-registered experiments, then docs/EXPERIMENTS.md (billed: an estimated $55 uncached)
+	$(LEX_EVAL_ENV) experiments $(ARGS)
+
+ci-subset: ## Choose the 20 dev items of the CI gate and write evals/datasets/ci_subset.txt
+	$(LEX_EVAL) ci-subset --write $(ARGS)
+
+eval-fast: .env ## The answer eval on the CI subset only (billed: an estimated $2.70 uncached)
+	$(LEX_EVAL_ENV) run --split dev --subset evals/datasets/ci_subset.txt --no-injection $(ARGS)
+
+baseline: .env ## Run the CI subset and rewrite evals/baselines/ci.json (review the diff)
+	$(LEX_EVAL_ENV) baseline --update $(ARGS)
+
+gate: .env ## The CI regression gate: the CI subset against the baseline
+	$(LEX_EVAL_ENV) gate $(ARGS)
+
+variance: .env ## Set the gate's thresholds from 3 uncached runs of the CI subset (billed: an estimated $8)
+	$(LEX_EVAL_ENV) variance --write $(ARGS)
 
 ask: ## Answer a question with citations in the running stack (billed: a few cents; Q="...")
 	docker compose exec -T api lex ask "$(Q)" $(ARGS)

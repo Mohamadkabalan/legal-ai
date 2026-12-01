@@ -1,0 +1,8 @@
+# Experiment (a): the structural chunks without their context prefixes (headings and
+# lead-ins). Needs: lex ingest --chunk-set structural-noprefix-v1
+name: chunking-noprefix
+description: The structural-noprefix-v1 chunk set; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  chunk_set: structural-noprefix-v1
+  rerank_timeout_s: 600

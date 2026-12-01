@@ -199,6 +199,9 @@ No dataset has been generated yet.
 | `make eval` | Answer the test split with the live pipeline and score it: faithfulness, citation accuracy and validity, correctness, refusal rates, injection robustness, cost and latency, plus retrieval metrics (billed; an immediate re-run comes from the cache and costs nothing) |
 | `make label RUN=<run_id>` | Label 30 of the run's answers by hand, blind to the judges (resumable) |
 | `make agreement RUN=<run_id>` | Compare the judges with your labels (Cohen's κ) and measure their self-consistency |
+| `make experiments` | Run the pre-registered experiments and generate [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) (billed) |
+| `make ci-subset`, `make baseline`, `make variance` | Set up the CI regression gate: its 20 dev items, its committed baseline, its thresholds from 3 uncached runs |
+| `make gate` | The CI regression gate: fail if the subset regresses against the baseline |
 
 Reports go to `evals/reports/<run_id>/` with their provenance (git SHA, dataset and corpus
 hashes, config, models, command). Faithfulness and correctness are scored by LLM judges

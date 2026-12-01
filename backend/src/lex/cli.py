@@ -33,6 +33,7 @@ from lex.ingest.fetch import FetchError, FetchResult, SourceClient, fetch_source
 from lex.ingest.freeze import write_freeze
 from lex.ingest.pipeline import IngestBusyError, IngestReport
 from lex.ingest.pipeline import ingest as run_ingest
+from lex.ingest.side_embeddings import EmbedReport, embed_chunk_set
 from lex.ingest.snapshots import SnapshotError, load_snapshot
 from lex.ingest.sources import (
     Regulation,
@@ -147,6 +148,39 @@ def ingest(
             )
         )
     typer.echo(_ingest_table(report))
+
+
+@app.command()
+def embed(
+    model: Annotated[
+        str, typer.Option(help="An embedding model of config/models.yaml, e.g. bge-small-en-v1.5.")
+    ],
+    chunk_set: Annotated[str, typer.Option(help="The chunk set to embed.")] = "structural-v1",
+) -> None:
+    """Embed a chunk set with another model, for the embedding sweep (experiments).
+
+    The vectors are stored beside the live ones, in chunk_embeddings; only new or changed
+    chunks are embedded. Run lex ingest first.
+    """
+    with _user_errors():
+        settings = Settings()
+        if model == settings.embedding_model:
+            raise ValueError(f"{model} is the live model: lex ingest already embeds with it")
+        spec = load_models_config(settings.models_config).embedding(model)
+        embedder = LocalEmbedder(spec, settings.model_cache_dir)
+        report = asyncio.run(_embed(settings, model, embedder, chunk_set))
+    typer.echo(
+        f"{report.model} on {report.chunk_set}: {report.embedded} of {report.chunks} chunks "
+        f"embedded in {report.seconds:.0f} s, the rest unchanged"
+    )
+
+
+async def _embed(settings: Settings, model: str, embedder: Embedder, chunk_set: str) -> EmbedReport:
+    engine = create_engine(settings.database_url.get_secret_value())
+    try:
+        return await embed_chunk_set(engine, model, embedder, chunk_set)
+    finally:
+        await engine.dispose()
 
 
 async def _ingest(

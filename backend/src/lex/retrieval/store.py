@@ -101,12 +101,13 @@ _FILTERS = """
 
 # relaxed_order lets HNSW keep scanning until enough rows pass the filters; its results
 # can be slightly out of order, so they are sorted again.
+# {source} and {vector}: chunks.embedding, or another model's vectors (see _sources).
 _VECTOR = (
     """
     WITH nearest AS MATERIALIZED (
-        SELECT id, embedding <=> CAST(:embedding AS vector) AS distance
-        FROM chunks
-        WHERE chunk_set = :chunk_set"""
+        SELECT c.id, {vector} <=> CAST(:embedding AS vector) AS distance
+        FROM {source}
+        WHERE c.chunk_set = :chunk_set"""
     + _FILTERS
     + """
         ORDER BY distance
@@ -149,9 +150,9 @@ _REFS = (
     SELECT r.ref, c.id
     FROM unnest(CAST(:refs AS text[])) WITH ORDINALITY AS r(ref, position)
     CROSS JOIN LATERAL (
-        SELECT id, embedding <=> CAST(:embedding AS vector) AS distance, char_start
-        FROM chunks
-        WHERE chunk_set = :chunk_set AND refs @> ARRAY[r.ref]"""
+        SELECT c.id, {vector} <=> CAST(:embedding AS vector) AS distance, c.char_start
+        FROM {source}
+        WHERE c.chunk_set = :chunk_set AND c.refs @> ARRAY[r.ref]"""
     + _FILTERS
     + """
         ORDER BY distance NULLS LAST, char_start, id
@@ -169,13 +170,31 @@ _FETCH = """
     WHERE c.id = ANY(CAST(:ids AS uuid[]))
 """
 
-_EMBEDDING = bindparam("embedding", type_=VECTOR(EMBEDDING_DIMENSIONS))
+_SIDE = (
+    "chunks AS c {join} chunk_embeddings AS e"
+    " ON e.chunk_id = c.id AND e.embedding_model = :embedding_model"
+)
 
 
 class PostgresCorpus:
     def __init__(self, engine: AsyncEngine, config: RetrievalConfig) -> None:
         self._engine = engine
         self._config = config
+        side = config.embedding_model is not None
+        # Another model's vectors have their own dimension, so the parameter is untyped.
+        embedding = bindparam("embedding", type_=VECTOR() if side else VECTOR(EMBEDDING_DIMENSIONS))
+        vector = "e.embedding" if side else "c.embedding"
+        self._vector_sql = text(
+            _VECTOR.format(
+                source=_SIDE.format(join="JOIN") if side else "chunks AS c", vector=vector
+            )
+        ).bindparams(embedding)
+        # A chunk without the other model's vector still answers its reference.
+        self._refs_sql = text(
+            _REFS.format(
+                source=_SIDE.format(join="LEFT JOIN") if side else "chunks AS c", vector=vector
+            )
+        ).bindparams(embedding)
 
     async def vector_search(self, embedding: Sequence[float], filters: Filters) -> list[Hit]:
         async with self._engine.begin() as conn:
@@ -188,8 +207,7 @@ class PostgresCorpus:
                 {"ef_search": str(self._config.ef_search)},
             )
             rows = await conn.execute(
-                text(_VECTOR).bindparams(_EMBEDDING),
-                {"embedding": list(embedding), **self._params(filters)},
+                self._vector_sql, {"embedding": list(embedding), **self._params(filters)}
             )
             return [Hit(row.id, float(row.score)) for row in rows]
 
@@ -224,7 +242,7 @@ class PostgresCorpus:
         async with self._engine.begin() as conn:
             await self._limit_time(conn)
             rows = await conn.execute(
-                text(_REFS).bindparams(_EMBEDDING),
+                self._refs_sql,
                 {
                     "refs": list(refs),
                     "embedding": list(embedding) if embedding is not None else None,
@@ -251,6 +269,7 @@ class PostgresCorpus:
         article_from, article_to = filters.article_range or (None, None)
         return {
             "chunk_set": self._config.chunk_set,
+            "embedding_model": self._config.embedding_model,
             "limit": self._config.candidates,
             "regulations": list(filters.regulations) or None,
             "kinds": list(filters.kinds) or None,

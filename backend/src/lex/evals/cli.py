@@ -7,10 +7,9 @@ import asyncio
 import getpass
 import shutil
 import subprocess
-import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -25,10 +24,10 @@ from rich.console import Console
 from lex.core.logging import configure_logging
 from lex.core.model_files import ModelFileError
 from lex.core.models_config import load_models_config
-from lex.core.settings import CliSettings, ModelSettings, Settings
-from lex.db.engine import create_engine
+from lex.core.settings import CliSettings, ModelSettings
 from lex.embeddings.local import LocalEmbedder
 from lex.evals import generate as gen
+from lex.evals import runner
 from lex.evals.agreement import (
     LABELS_DIR,
     SAMPLE_SIZE,
@@ -41,31 +40,19 @@ from lex.evals.agreement import (
     self_consistency,
     write_agreement,
 )
-from lex.evals.answer_report import build_report as build_answer_report
+from lex.evals.answer_report import AnswerReport
 from lex.evals.answer_report import load_report as load_answer_report
 from lex.evals.answer_report import print_summary as print_answer_summary
-from lex.evals.answer_report import write_report as write_answer_report
-from lex.evals.answers import AnswerItem, Harness, InjectionRun, run_answers
+from lex.evals.answers import AnswerItem
 from lex.evals.budget import RunBudget
 from lex.evals.calibrate import (
     DEFAULT_MAX_FALSE_REFUSAL,
-    CalibrationReport,
-    GateSample,
-    gate_config,
-    gate_sample,
-    operating_point,
-    write_gate_config,
 )
-from lex.evals.calibrate import calibrate as calibrate_signal
-from lex.evals.calibrate import render_markdown as render_calibration
-from lex.evals.concurrency import map_bounded
-from lex.evals.config import EvalConfig, load_eval_config
-from lex.evals.corpus import Corpus, frozen_sha256, load_corpus
+from lex.evals.corpus import Corpus, load_corpus
 from lex.evals.dataset import (
     CATEGORIES,
     REVIEW_STATUSES,
     Dataset,
-    GoldenItem,
     StatusCounts,
     check_dataset,
     dataset_sha256,
@@ -73,25 +60,50 @@ from lex.evals.dataset import (
     save_dataset,
     status_counts,
 )
+from lex.evals.experiments import (
+    DOC,
+    GATES,
+    INDEX,
+    MATRIX,
+    RunRecord,
+    load_index,
+    load_matrix,
+    render,
+    report_loader,
+    save_index,
+    write_doc,
+)
 from lex.evals.generation_report import build_report as build_generation_report
 from lex.evals.generation_report import render_markdown as render_generation_markdown
 from lex.evals.judges import RUBRICS, Judges, Rubrics
-from lex.evals.report import RunInfo, build_report, git_state, make_run_id, print_summary
-from lex.evals.report import write_report as write_retrieval_report
-from lex.evals.retrieval import ItemResult, aggregate, run_retrieval
+from lex.evals.regression import (
+    BASELINE,
+    REVIEWED,
+    SUBSET,
+    THRESHOLDS,
+    Thresholds,
+    evaluate,
+    file_sha256,
+    load_snapshot,
+    load_thresholds,
+    render_gate,
+    render_spread,
+    save_snapshot,
+    save_thresholds,
+    select_subset,
+    snapshot,
+    spread,
+    subset_text,
+)
+from lex.evals.report import print_summary
 from lex.evals.review import review as run_review
+from lex.evals.runner import EvalRun, current_command, read_subset
 from lex.evals.seeds import Seed, load_pairs, plan_seeds
-from lex.generation.gate import Thresholds, load_gate_config
 from lex.llm.cache import LLMCache
 from lex.llm.client import LLMClient
 from lex.llm.errors import LLMError
 from lex.llm.factory import build_provider
-from lex.llm.types import Message
-from lex.retrieval.glossary import Glossary
-from lex.retrieval.query import plan_query
-from lex.retrieval.rerank import LocalReranker
-from lex.retrieval.retriever import RetrievalError, RetrievalResult, Retriever
-from lex.retrieval.store import PostgresCorpus
+from lex.retrieval.retriever import RetrievalError
 
 app = typer.Typer(
     help="Lex evals: the golden dataset and the eval runs.",
@@ -336,6 +348,15 @@ _DEFAULT_CONFIG = Path("evals/configs/default.yaml")
 _REPORTS = Path("evals/reports")
 
 
+_Gate = Annotated[
+    Path | None,
+    typer.Option(help="Confidence-gate thresholds (default: config/gate.yaml, LEX_GATE_CONFIG)."),
+]
+_Subset = Annotated[
+    Path | None, typer.Option(help="Only the item IDs listed in this file (one per line).")
+]
+
+
 @app.command()
 def retrieval(
     ctx: typer.Context,
@@ -354,18 +375,11 @@ def retrieval(
     repeated runs take them from the cache.
     """
     with _user_errors():
-        setup = _EvalRun.start(ctx.obj, "retrieval", dataset, split, config, concurrency, limit)
-
-        async def run() -> tuple[list[ItemResult], dict[str, str]]:
-            async with _search(setup, max_cost_usd, cache) as (search, models):
-                results = await run_retrieval(
-                    setup.items, search, concurrency=concurrency, on_done=_progress
-                )
-            return results, models
-
-        results, models = asyncio.run(run())
-        report = build_report(setup.info(models), len(setup.items), results, aggregate(results))
-        directory = write_retrieval_report(report, reports_dir)
+        setup = EvalRun.start(ctx.obj, "retrieval", dataset, split, config, concurrency, limit)
+        report, directory = runner.retrieval_eval(
+            setup, max_cost_usd=max_cost_usd, cache=cache, reports_dir=reports_dir,
+            on_done=_progress,
+        )  # fmt: skip
     print_summary(report, directory, Console())
 
 
@@ -393,45 +407,11 @@ def calibrate(
     refusing at most --max-false-refusal of the answerable ones.
     """
     with _user_errors():
-        setup = _EvalRun.start(ctx.obj, "calibration", dataset, "dev", config, concurrency, None)
-
-        async def run() -> tuple[list[GateSample], dict[str, str]]:
-            async with _search(setup, max_cost_usd, cache) as (search, models):
-
-                async def sample(item: GoldenItem) -> GateSample:
-                    history = [Message(role=t.role, content=t.content) for t in item.history]
-                    return gate_sample(item, await search(item.question, history))
-
-                samples = await map_bounded(
-                    setup.items, sample, concurrency=concurrency, on_done=_progress
-                )
-            return samples, models
-
-        samples, models = asyncio.run(run())
-        report = CalibrationReport(
-            run=setup.info(models),
-            provisional=setup.provisional,
-            max_false_refusal=max_false_refusal,
-            uncalibrated=operating_point(samples, "rerank", None),
-            rerank=calibrate_signal(samples, "rerank", max_false_refusal),
-            vector=calibrate_signal(samples, "vector", max_false_refusal),
-            samples=samples,
-        )
-        directory = reports_dir / report.run.run_id
-        directory.mkdir(parents=True, exist_ok=False)
-        (directory / "calibration.json").write_text(report.model_dump_json(indent=2) + "\n")
-        (directory / "calibration.md").write_text(render_calibration(report))
-        if write is not None:
-            settings = setup.settings
-            write_gate_config(
-                write,
-                gate_config(
-                    report,
-                    reranker_model=setup.eval_config.reranker_model or settings.reranker_model,
-                    embedding_model=settings.embedding_model,
-                    chunk_set=setup.eval_config.retrieval.chunk_set,
-                ),
-            )
+        setup = EvalRun.start(ctx.obj, "calibration", dataset, "dev", config, concurrency)
+        report, directory = runner.calibration(
+            setup, max_false_refusal=max_false_refusal, write=write, max_cost_usd=max_cost_usd,
+            cache=cache, reports_dir=reports_dir, on_done=_progress,
+        )  # fmt: skip
     rerank, vector = report.rerank.chosen, report.vector.chosen
     typer.echo(
         f"rerank threshold {_threshold(rerank.threshold)}: refuses {rerank.correct_refusals} of "
@@ -448,6 +428,10 @@ def calibrate(
 _Judge = Annotated[
     bool, typer.Option(help="Score answers with the LLM judges (billed); off: refusals only.")
 ]
+_Injection = Annotated[
+    bool, typer.Option(help="Also run the 5 synthetic injection runs (poisoned sources).")
+]
+_Rubrics = Annotated[Path, typer.Option(help="The judges' rubrics.")]
 
 
 @app.command()
@@ -457,10 +441,10 @@ def run(
     split: _Split = "test",
     config: _Config = _DEFAULT_CONFIG,
     judge: _Judge = True,
-    injection: Annotated[
-        bool, typer.Option(help="Also run the 5 synthetic injection runs (poisoned sources).")
-    ] = True,
-    rubrics: Annotated[Path, typer.Option(help="The judges' rubrics.")] = RUBRICS,
+    injection: _Injection = True,
+    rubrics: _Rubrics = RUBRICS,
+    gate: _Gate = None,
+    subset: _Subset = None,
     concurrency: _Concurrency = 4,
     max_cost_usd: _MaxCost = 25.0,
     cache: _Cache = _CACHE,
@@ -475,29 +459,15 @@ def run(
     corpus and an API key. Calls are cached, so an immediate re-run spends nothing.
     """
     with _user_errors():
-        setup = _EvalRun.start(ctx.obj, "eval", dataset, split, config, concurrency, limit)
-        loaded_rubrics = Rubrics.load(rubrics) if judge else None
-
-        async def go() -> tuple[
-            tuple[list[AnswerItem], list[InjectionRun]], dict[str, str], Decimal
-        ]:
-            async with _harness(setup, max_cost_usd, cache, loaded_rubrics) as (
-                harness,
-                models,
-                budget,
-            ):
-                results = await run_answers(
-                    setup.items,
-                    harness,
-                    concurrency=concurrency,
-                    synthetic=injection,
-                    on_done=_progress,
-                )
-            return results, models, budget.spent_usd
-
-        (items, runs), models, spent = asyncio.run(go())
-        report = build_answer_report(setup.info(models), items, runs, spent_usd=spent, judged=judge)
-        directory = write_answer_report(report, reports_dir)
+        setup = EvalRun.start(
+            ctx.obj, "eval", dataset, split, config, concurrency, limit,
+            subset=read_subset(subset) if subset else None,
+        )  # fmt: skip
+        report, directory = runner.answer_eval(
+            setup, rubrics=Rubrics.load(rubrics) if judge else None, injection=injection,
+            max_cost_usd=max_cost_usd, cache=cache, reports_dir=reports_dir, gate=gate,
+            on_done=_progress,
+        )  # fmt: skip
     print_answer_summary(report, directory, Console())
 
 
@@ -592,6 +562,272 @@ async def _self_consistency(
         await llm.aclose()
 
 
+_CONFIGS = Path("evals/configs")
+
+
+@app.command()
+def experiments(
+    ctx: typer.Context,
+    dataset: _Dataset = _DATASET,
+    only: Annotated[
+        list[str] | None, typer.Option(help="Run only these configs (repeat the option).")
+    ] = None,
+    force: Annotated[bool, typer.Option(help="Run configs that already have a run.")] = False,
+    doc_only: Annotated[
+        bool, typer.Option(help="Only regenerate the tables from the recorded runs.")
+    ] = False,
+    matrix: Annotated[Path, typer.Option(help="The pre-registered experiments.")] = MATRIX,
+    configs: Annotated[Path, typer.Option(help="Where the eval configs are.")] = _CONFIGS,
+    index: Annotated[Path, typer.Option(help="The record of the runs.")] = INDEX,
+    gates: Annotated[Path, typer.Option(help="Where each config's gate goes.")] = GATES,
+    doc: Annotated[Path, typer.Option(help="The document the tables go into.")] = DOC,
+    rubrics: _Rubrics = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: Annotated[
+        float, typer.Option(help="The spend cap of each run (not of all runs together).")
+    ] = 25.0,
+    cache: _Cache = _CACHE,
+    reports_dir: _Reports = _REPORTS,
+) -> None:
+    """Run the pre-registered experiments on the test split and generate their tables.
+
+    Answer-level variants are billed (an estimated $11 each, uncached) and each first
+    calibrates its own confidence gate on the dev split; retrieval-level variants cost
+    only their rewrites. A config that already has a run is skipped (--force reruns it),
+    so an interrupted run resumes. The tables in the doc are regenerated at the end.
+    """
+    with _user_errors():
+        planned = load_matrix(matrix)
+        recorded = load_index(index)
+        for variant in [] if doc_only else planned.runs():
+            name = variant.config
+            if (only and name not in only) or (name in recorded.runs and not force):
+                continue
+            typer.echo(f"{name}: {variant.level}", err=True)
+            recorded.runs[name] = _experiment_run(
+                ctx.obj, dataset, variant.level, configs / f"{name}.yaml", gates / f"{name}.yaml",
+                Rubrics.load(rubrics), concurrency, max_cost_usd, cache, reports_dir,
+            )  # fmt: skip
+            save_index(recorded, index)
+        write_doc(doc, render(planned, recorded, report_loader(reports_dir)))
+    typer.echo(f"{len(recorded.runs)} configs have a run; tables written to {doc}")
+
+
+def _experiment_run(
+    data_dir: Path,
+    dataset: Path,
+    level: str,
+    config: Path,
+    gate_file: Path,
+    rubrics: Rubrics,
+    concurrency: int,
+    max_cost_usd: float,
+    cache: Path,
+    reports_dir: Path,
+) -> RunRecord:
+    if level == "retrieval":
+        command = f"lex-eval retrieval --config {config}"
+        setup = EvalRun.start(
+            data_dir, "retrieval", dataset, "test", config, concurrency, command=command
+        )
+        retrieved, _ = runner.retrieval_eval(
+            setup, max_cost_usd=max_cost_usd, cache=cache, reports_dir=reports_dir,
+            on_done=_progress,
+        )  # fmt: skip
+        return RunRecord(
+            config=config.stem, level="retrieval", run_id=retrieved.run.run_id,
+            command=command, finished_at=datetime.now(UTC),
+        )  # fmt: skip
+    gate_file.parent.mkdir(parents=True, exist_ok=True)
+    calibrate_command = f"lex-eval calibrate --config {config} --write {gate_file}"
+    calibrating = EvalRun.start(
+        data_dir, "calibration", dataset, "dev", config, concurrency, command=calibrate_command
+    )
+    calibrated, _ = runner.calibration(
+        calibrating, max_false_refusal=DEFAULT_MAX_FALSE_REFUSAL, write=gate_file,
+        max_cost_usd=max_cost_usd, cache=cache, reports_dir=reports_dir, on_done=_progress,
+    )  # fmt: skip
+    command = f"lex-eval run --config {config} --gate {gate_file}"
+    setup = EvalRun.start(data_dir, "eval", dataset, "test", config, concurrency, command=command)
+    answered, _ = runner.answer_eval(
+        setup, rubrics=rubrics, injection=True, max_cost_usd=max_cost_usd, cache=cache,
+        reports_dir=reports_dir, gate=gate_file, on_done=_progress,
+    )  # fmt: skip
+    return RunRecord(
+        config=config.stem, level="answers", run_id=answered.run.run_id, command=command,
+        calibration_run_id=calibrated.run.run_id, calibration_command=calibrate_command,
+        finished_at=datetime.now(UTC),
+    )  # fmt: skip
+
+
+@app.command("ci-subset")
+def ci_subset(
+    dataset: _Dataset = _DATASET,
+    write: Annotated[bool, typer.Option(help=f"Write the subset to {SUBSET}.")] = False,
+    out: Annotated[Path, typer.Option(help="Where --write writes it.")] = SUBSET,
+    allow_unreviewed: Annotated[
+        bool, typer.Option(help="Fill in with unreviewed items (the subset is then provisional).")
+    ] = False,
+) -> None:
+    """Choose the 20 dev items of the CI regression gate, stratified by category."""
+    with _user_errors():
+        loaded = load_dataset(dataset)
+        ids = select_subset(loaded, allow_unreviewed=allow_unreviewed)
+        reviewed = all(loaded.item(i).review.status in REVIEWED for i in ids)
+        text = subset_text(ids, dataset, dataset_sha256(dataset), reviewed)
+        if write:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, "utf-8")
+    typer.echo(f"{len(ids)} items written to {out}" if write else text.rstrip())
+
+
+_SubsetFile = Annotated[Path, typer.Option(help="The CI subset.")]
+_Baseline = Annotated[Path, typer.Option(help="The committed baseline.")]
+
+
+def _subset_run(
+    data_dir: Path,
+    dataset: Path,
+    subset: Path,
+    config: Path,
+    rubrics: Path,
+    concurrency: int,
+    max_cost_usd: float,
+    cache: Path,
+    reports_dir: Path,
+    command: str | None = None,
+) -> tuple[AnswerReport, Path]:
+    """The answer eval of the CI subset (dev items; no synthetic injection runs)."""
+    setup = EvalRun.start(
+        data_dir, "ci", dataset, "dev", config, concurrency, subset=read_subset(subset),
+        command=command,
+    )  # fmt: skip
+    return runner.answer_eval(
+        setup, rubrics=Rubrics.load(rubrics), injection=False, max_cost_usd=max_cost_usd,
+        cache=cache, reports_dir=reports_dir, on_done=_progress,
+    )  # fmt: skip
+
+
+@app.command()
+def baseline(
+    ctx: typer.Context,
+    update: Annotated[bool, typer.Option(help="Run the subset and rewrite the baseline.")] = False,
+    dataset: _Dataset = _DATASET,
+    subset: _SubsetFile = SUBSET,
+    config: _Config = _DEFAULT_CONFIG,
+    out: _Baseline = BASELINE,
+    rubrics: _Rubrics = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    cache: _Cache = _CACHE,
+    reports_dir: _Reports = _REPORTS,
+) -> None:
+    """Show the CI gate's baseline, or with --update run the CI subset and rewrite it."""
+    with _user_errors():
+        if update:
+            report, _ = _subset_run(
+                ctx.obj, dataset, subset, config, rubrics, concurrency, max_cost_usd, cache,
+                reports_dir,
+            )  # fmt: skip
+            save_snapshot(snapshot(report, file_sha256(subset)), out)
+        snap = load_snapshot(out)
+    typer.echo(
+        f"baseline {snap.run_id} (git {snap.git_sha[:12]}, config {snap.config_name}): "
+        + ", ".join(f"{m} {'-' if v is None else f'{v:.3f}'}" for m, v in snap.metrics.items())
+    )
+
+
+@app.command()
+def gate(
+    ctx: typer.Context,
+    dataset: _Dataset = _DATASET,
+    subset: _SubsetFile = SUBSET,
+    config: _Config = _DEFAULT_CONFIG,
+    baseline_file: Annotated[Path, typer.Option("--baseline", help="The baseline.")] = BASELINE,
+    thresholds: Annotated[Path, typer.Option(help="The gate's thresholds.")] = THRESHOLDS,
+    summary: Annotated[
+        Path | None,
+        typer.Option(envvar="GITHUB_STEP_SUMMARY", help="Append the comparison here."),
+    ] = None,
+    rubrics: _Rubrics = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    cache: _Cache = _CACHE,
+    reports_dir: _Reports = _REPORTS,
+) -> None:
+    """Run the CI subset and fail on a regression against the baseline.
+
+    Fails when a metric drops (false refusals: rises) by more than its threshold, when
+    any item fails or has a judge error, or when the baseline is stale.
+    """
+    with _user_errors():
+        expected = load_snapshot(baseline_file)
+        limits = load_thresholds(thresholds)
+        report, directory = _subset_run(
+            ctx.obj, dataset, subset, config, rubrics, concurrency, max_cost_usd, cache,
+            reports_dir,
+        )  # fmt: skip
+        result = evaluate(snapshot(report, file_sha256(subset)), expected, limits)
+        text = render_gate(result)
+        (directory / "gate.md").write_text(text, "utf-8")
+        if summary is not None:
+            with summary.open("a", encoding="utf-8") as file:
+                file.write(text)
+    typer.echo(text.rstrip())
+    if not result.passed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def variance(
+    ctx: typer.Context,
+    runs: Annotated[int, typer.Option(min=2, help="Uncached runs of the subset.")] = 3,
+    write: Annotated[bool, typer.Option(help="Write the thresholds to --thresholds.")] = False,
+    dataset: _Dataset = _DATASET,
+    subset: _SubsetFile = SUBSET,
+    config: _Config = _DEFAULT_CONFIG,
+    thresholds: Annotated[Path, typer.Option(help="The gate's thresholds.")] = THRESHOLDS,
+    rubrics: _Rubrics = RUBRICS,
+    concurrency: _Concurrency = 4,
+    max_cost_usd: _MaxCost = 25.0,
+    reports_dir: _Reports = _REPORTS,
+) -> None:
+    """Measure the run-to-run spread of the CI subset and set the gate's thresholds
+    (billed: each run is uncached). Threshold per metric: max(2 sigma, one item)."""
+    with _user_errors():
+        digest = file_sha256(subset)
+        snapshots = []
+        for n in range(1, runs + 1):
+            with tempfile.TemporaryDirectory(prefix="lex-variance-") as empty:
+                report, _ = _subset_run(
+                    ctx.obj, dataset, subset, config, rubrics, concurrency, max_cost_usd,
+                    Path(empty) / "llm.sqlite", reports_dir,
+                    command=f"{_command()} (run {n} of {runs}, empty LLM cache)",
+                )  # fmt: skip
+            snapshots.append(snapshot(report, digest))
+        measured = spread(snapshots)
+        directory = reports_dir / f"{snapshots[0].run_id}-variance"
+        directory.mkdir(parents=True, exist_ok=False)
+        (directory / "variance.json").write_text(measured.model_dump_json(indent=2) + "\n")
+        (directory / "variance.md").write_text(render_spread(measured))
+        if write:
+            save_thresholds(
+                Thresholds(
+                    max_change=measured.threshold,
+                    calibrated_by=measured.runs,
+                    calibrated_at=datetime.now(UTC).replace(microsecond=0),
+                    subset_sha256=digest,
+                    sigma=measured.sigma,
+                ),
+                thresholds,
+            )
+    typer.echo(
+        render_spread(measured).rstrip()
+        + f"\nreport: {directory / 'variance.md'}"
+        + (f"\nthresholds written to {thresholds}" if write else "")
+    )
+
+
 def _threshold(value: float | None) -> str:
     return "none" if value is None else f"{value:.4f}"
 
@@ -600,175 +836,8 @@ def _progress(done: int, total: int) -> None:
     typer.echo(f"  {done}/{total} items", err=True)
 
 
-@dataclass(frozen=True)
-class _EvalRun:
-    """What every eval run starts from: its items, config and provenance."""
-
-    created_at: datetime
-    kind: str
-    dataset: Path
-    split: Literal["test", "dev", "all"]
-    corpus_sha256: str
-    items: list[GoldenItem]
-    provisional: bool
-    eval_config: EvalConfig
-    settings: Settings
-    concurrency: int
-
-    @classmethod
-    def start(
-        cls,
-        data_dir: Path,
-        kind: str,
-        dataset: Path,
-        split: Literal["test", "dev", "all"],
-        config: Path,
-        concurrency: int,
-        limit: int | None,
-    ) -> "_EvalRun":
-        loaded = load_dataset(dataset)
-        corpus_sha256 = frozen_sha256(data_dir)
-        if loaded.corpus_sha256 != corpus_sha256:
-            raise ValueError(f"{dataset} was generated from another corpus; run lex-eval validate")
-        items = loaded.select(None if split == "all" else split)[:limit]
-        return cls(
-            created_at=datetime.now(UTC).replace(microsecond=0),
-            kind=kind,
-            dataset=dataset,
-            split=split,
-            corpus_sha256=corpus_sha256,
-            items=items,
-            provisional=any(item.review.status == "unreviewed" for item in items),
-            eval_config=load_eval_config(config),
-            settings=Settings(),
-            concurrency=concurrency,
-        )
-
-    def info(self, models: dict[str, str]) -> RunInfo:
-        return RunInfo(
-            run_id=make_run_id(self.created_at, self.kind, self.split, self.eval_config.name),
-            created_at=self.created_at,
-            command=_command(),
-            git=git_state(Path.cwd()),
-            dataset=str(self.dataset),
-            dataset_sha256=dataset_sha256(self.dataset),
-            corpus_sha256=self.corpus_sha256,
-            split=self.split,
-            config_name=self.eval_config.name,
-            config=self.eval_config.model_dump(mode="json"),
-            models=models,
-            concurrency=self.concurrency,
-        )
-
-
-type _SearchFn = Callable[[str, Sequence[Message]], Awaitable[RetrievalResult]]
-
-
-@asynccontextmanager
-async def _search(
-    setup: _EvalRun, max_cost_usd: float, cache: Path
-) -> AsyncIterator[tuple[_SearchFn, dict[str, str]]]:
-    """Query planning and retrieval as a live question gets them, with the eval config;
-    and the models that run."""
-    settings = setup.settings
-    config = setup.eval_config.retrieval
-    models_config = load_models_config(settings.models_config)
-    embedding = models_config.embedding(settings.embedding_model)
-    reranker_name = setup.eval_config.reranker_model or settings.reranker_model
-    models = {
-        "embedding": f"{embedding.fastembed_model}@{embedding.revision[:12]}",
-        "reranker": reranker_name if config.rerank else "off",
-        "rewrite": "off",
-    }
-    llm = None
-    if config.rewrite:
-        provider = build_provider(settings, models_config.llm)
-        models["rewrite"] = provider.config.roles["rewrite"].model
-        llm = LLMClient(
-            provider, ledger=RunBudget(Decimal(str(max_cost_usd))), cache=LLMCache(cache)
-        )
-    embedder = LocalEmbedder(embedding, settings.model_cache_dir)
-    reranker = (
-        LocalReranker(models_config.reranker(reranker_name), settings.model_cache_dir)
-        if config.rerank
-        else None
-    )
-    engine = create_engine(settings.database_url.get_secret_value())
-    retriever = Retriever(PostgresCorpus(engine, config), embedder, reranker, config)
-    glossary = Glossary.load()
-
-    async def search(question: str, history: Sequence[Message]) -> RetrievalResult:
-        plan = await plan_query(question, history, config=config, llm=llm, glossary=glossary)
-        return await retriever.retrieve(plan)
-
-    try:
-        yield search, models
-    finally:
-        await engine.dispose()
-        if llm is not None:
-            await llm.aclose()
-
-
-@asynccontextmanager
-async def _harness(
-    setup: _EvalRun, max_cost_usd: float, cache: Path, rubrics: Rubrics | None
-) -> AsyncIterator[tuple[Harness, dict[str, str], RunBudget]]:
-    """The answer pipeline as the API runs it, with the eval config; the judges; the
-    models that run; and the run's spend ledger."""
-    settings = setup.settings
-    config = setup.eval_config.retrieval
-    models_config = load_models_config(settings.models_config)
-    embedding = models_config.embedding(settings.embedding_model)
-    reranker_name = setup.eval_config.reranker_model or settings.reranker_model
-    provider = build_provider(settings, models_config.llm)
-    roles = provider.config.roles
-    gate = load_gate_config(settings.gate_config)
-    thresholds = gate.thresholds_for(
-        reranker_model=reranker_name,
-        embedding_model=settings.embedding_model,
-        chunk_set=config.chunk_set,
-    )
-    models = {
-        "embedding": f"{embedding.fastembed_model}@{embedding.revision[:12]}",
-        "reranker": reranker_name if config.rerank else "off",
-        "rewrite": roles["rewrite"].model if config.rewrite else "off",
-        "generate": roles["generate"].model,
-        "judge": roles["judge"].model if rubrics is not None else "off",
-        "gate": gate.calibrated_by
-        if thresholds != Thresholds() and gate.calibrated_by
-        else "uncalibrated",
-    }
-    budget = RunBudget(Decimal(str(max_cost_usd)))
-    llm = LLMClient(provider, ledger=budget, cache=LLMCache(cache))
-    reranker = (
-        LocalReranker(models_config.reranker(reranker_name), settings.model_cache_dir)
-        if config.rerank
-        else None
-    )
-    engine = create_engine(settings.database_url.get_secret_value())
-    retriever = Retriever(
-        PostgresCorpus(engine, config),
-        LocalEmbedder(embedding, settings.model_cache_dir),
-        reranker,
-        config,
-    )
-    harness = Harness(
-        llm=llm,
-        retriever=retriever,
-        glossary=Glossary.load(),
-        config=config,
-        thresholds=thresholds,
-        judges=Judges(llm, rubrics) if rubrics is not None else None,
-    )
-    try:
-        yield harness, models, budget
-    finally:
-        await engine.dispose()
-        await llm.aclose()
-
-
 def _command() -> str:
-    return " ".join(["lex-eval", *sys.argv[1:]])
+    return current_command()
 
 
 @contextmanager

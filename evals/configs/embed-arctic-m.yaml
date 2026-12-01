@@ -1,0 +1,8 @@
+# Experiment (d): snowflake-arctic-embed-m embeddings. Retrieval only.
+# Needs: lex embed --model snowflake-arctic-embed-m
+name: embed-arctic-m
+description: snowflake-arctic-embed-m embeddings; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  embedding_model: snowflake-arctic-embed-m
+  rerank_timeout_s: 600

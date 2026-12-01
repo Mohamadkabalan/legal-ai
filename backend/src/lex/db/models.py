@@ -134,6 +134,23 @@ class Chunk(Base):
     updated_at: Mapped[datetime]
 
 
+class ChunkEmbedding(Base):
+    """A chunk embedded by another model than the live one (``lex embed``), for the
+    embedding sweep. Any dimension; searched exactly, without an index."""
+
+    __tablename__ = "chunk_embeddings"
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    embedding_model: Mapped[str] = mapped_column(primary_key=True)
+    """The key of the model in ``config/models.yaml``."""
+    content_hash: Mapped[str]
+    """``ChunkDraft.content_hash`` with this model's ID: a changed chunk is embedded again."""
+    embedding: Mapped[Any] = mapped_column(VECTOR())
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
 class IngestionRun(Base):
     __tablename__ = "ingestion_runs"
     __table_args__ = (

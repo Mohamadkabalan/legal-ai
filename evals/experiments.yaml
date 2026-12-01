@@ -1,0 +1,33 @@
+# The pre-registered experiments (PLAN.md, section 8.9), fixed on 2026-11-30, before any
+# result exists. Each variant differs from the baseline config in one factor and runs on
+# the same test items. `answers` variants get the full answer eval (and their own
+# confidence gate, calibrated on the dev split); `retrieval` variants get retrieval
+# metrics only. Interactions between factors are not measured.
+baseline: default
+experiments:
+  - id: a
+    title: Chunking
+    question: Do structural chunks, and their context prefixes, beat fixed windows?
+    variants:
+      - {config: chunking-fixed, level: answers}
+      - {config: chunking-noprefix, level: answers}
+  - id: b
+    title: Retrieval mode
+    question: Does hybrid search beat either of its arms alone?
+    variants:
+      - {config: mode-vector, level: answers}
+      - {config: mode-keyword, level: retrieval}
+  - id: c
+    title: Reranker
+    question: What does the cross-encoder add, and at what latency?
+    variants:
+      - {config: rerank-off, level: answers}
+      - {config: rerank-minilm, level: retrieval}
+  - id: d
+    title: Cheap extras
+    question: What do the LLM rewrite, the reference resolver and the embedding model add to retrieval?
+    variants:
+      - {config: rewrite-off, level: retrieval}
+      - {config: refs-off, level: retrieval}
+      - {config: embed-bge-small, level: retrieval}
+      - {config: embed-arctic-m, level: retrieval}

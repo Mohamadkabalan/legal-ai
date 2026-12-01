@@ -1,0 +1,7 @@
+# Experiment (b): keyword search (BM25) only. Retrieval metrics only.
+name: mode-keyword
+description: Keyword search only; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  mode: keyword
+  rerank_timeout_s: 600

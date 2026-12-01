@@ -1,9 +1,10 @@
 # Evaluating Lex
 
-**Status: Phase 9.** This document covers the golden dataset, the retrieval metrics, the
-answer metrics, the LLM judges and how they are validated against human labels. The
-experiments and the CI regression gate (Phase 10) will be added when they exist. The
-design they follow is in [PLAN.md](../PLAN.md), section 8.
+**Status: Phase 10.** This document covers the golden dataset, the retrieval metrics, the
+answer metrics, the LLM judges and how they are validated against human labels, and the
+CI regression gate. The experiments are in [EXPERIMENTS.md](EXPERIMENTS.md), and the
+reasons for this design in [ADR-0009](adr/0009-eval-design.md). The design they follow
+is in [PLAN.md](../PLAN.md), section 8.
 
 **No results are reported here yet.** Every number in this file is either part of the
 design (quotas, thresholds) or labelled as an estimate. Results are published only with
@@ -426,6 +427,46 @@ section 8.7):
 **No agreement figure is published until the 30 labels exist.** The report says
 *incomplete* while fewer are labelled.
 
+## The CI regression gate
+
+A pull request that makes answers worse should fail CI. Running the 80 test items on
+every PR would cost about $11 uncached and would tune Lex to the test split, so the gate
+runs a small dev subset against a committed baseline (PLAN.md, section 8.10):
+
+- **Subset.** 20 reviewed dev items: 6 single-article, 3 multi-article, 3 recital,
+  2 guidance, 4 unanswerable and 2 follow-up. `lex-eval ci-subset --write`
+  (`make ci-subset`) picks them deterministically, spread over their documents (or, for
+  unanswerable items, their kinds), into `evals/datasets/ci_subset.txt`.
+- **Baseline.** `lex-eval baseline --update` (`make baseline`) runs the subset with the
+  default config (judged; no synthetic injection runs) and writes
+  `evals/baselines/ci.json`: the gated metrics, the run ID, the git SHA and the hashes of
+  the dataset and the subset. It is committed, and a change to it is reviewed in the PR
+  diff.
+- **Thresholds.** `evals/gate.yaml` holds, per metric, the largest drop allowed (for
+  false refusals, the largest rise): recall@5, MRR@10, faithfulness, citation accuracy,
+  correct, correct refusals and false refusals. `lex-eval variance --write`
+  (`make variance`) runs the subset 3 times, each with an empty LLM cache, and sets each
+  threshold to max(2σ, one item's worth), rounded up, so the gate fires on regressions
+  rather than on sampling noise. It also reports what an uncached CI run costs. Until it
+  has run, the thresholds are unset and the gate **reports** the metrics without
+  enforcing them.
+- **The gate.** `lex-eval gate` (`make gate`) runs the subset and compares it with the
+  baseline. It fails when a metric moves the wrong way by more than its threshold, when
+  any item fails or has a judge error, or when the baseline was built from another
+  dataset, subset or config. The comparison table, with the run's cost, goes to the job
+  summary (`$GITHUB_STEP_SUMMARY`) and to `gate.md` in the run's report directory.
+
+On 20 items the thresholds are necessarily coarse: one answerable item is 0.05 of
+recall, and one of the 4 unanswerable items is 0.25 of the correct-refusal rate. The
+gate catches a broken stage, not a one-point drift; the full test split measures that.
+
+**In CI** (`.github/workflows/ci.yml`, job `eval-gate`) the gate runs on pull requests
+and by hand, after the tests: a Postgres service container, the migrations, `lex ingest`
+from the committed snapshots (only the models are downloaded, and cached), and the LLM
+cache restored from the last run, so an unchanged prompt and corpus cost almost nothing.
+It needs `ANTHROPIC_API_KEY` as a repository secret; without it (a fork), or before the
+subset and baseline are committed, the job is skipped with a notice rather than failed.
+
 ## Reproducing a run
 
 ```bash
@@ -433,6 +474,7 @@ make up && make ingest          # the corpus, from the committed snapshots
 make validate-dataset           # the dataset matches its schema, corpus and quotas
 make eval-retrieval             # test split; ARGS="--split dev" or "--limit 5" for a quick check
 make eval                       # answers, judged; ARGS="--limit 5" or "--no-judge" for a cheap check
+make eval-fast                  # the CI subset only
 ```
 
 Retrieval metrics reproduce exactly from a clean clone given the LLM cache of the

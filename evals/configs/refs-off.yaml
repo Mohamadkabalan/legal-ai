@@ -1,0 +1,7 @@
+# Experiment (d): no explicit-reference resolver (no pinning). Retrieval only.
+name: refs-off
+description: No reference resolver; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  resolve_refs: false
+  rerank_timeout_s: 600

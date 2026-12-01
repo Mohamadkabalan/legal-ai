@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -69,6 +70,76 @@ jobs:
       - name: Stop the stack
         if: always()
         run: make down
+
+  eval-gate:
+    name: Eval regression gate
+    # PRs only (and by hand): the gate calls the LLM, so pushes to main do not pay for it
+    # again (PLAN.md, section 14, Q7).
+    if: github.event_name != 'push'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      db:
+        # Keep in sync with docker-compose.yml.
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_USER: lex
+          POSTGRES_PASSWORD: lex
+          POSTGRES_DB: lex
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lex -d lex"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      LEX_DATABASE_URL: postgresql+asyncpg://lex:lex@localhost:5432/lex
+      LEX_ENVIRONMENT: test
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the gate can run
+        id: ready
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice title=Eval gate skipped::ANTHROPIC_API_KEY is not available (a fork, or the secret is not set)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -f evals/baselines/ci.json ] || [ ! -f evals/datasets/ci_subset.txt ]; then
+            echo "::notice title=Eval gate skipped::No CI subset or baseline committed yet (make ci-subset, make baseline)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@v10
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - if: steps.ready.outputs.ready == 'true'
+        run: uv sync --frozen --project backend
+      - name: Restore the local models
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .cache/models
+          key: models-${{ hashFiles('config/models.yaml') }}
+      - name: Restore the LLM cache
+        # Saved under a new key every run and restored from the latest: unchanged prompts
+        # and sources are served from it, so a docs-only PR costs almost nothing.
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .cache/lex/llm.sqlite
+          key: llm-cache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: llm-cache-
+      - name: Migrate and ingest the committed snapshots (no network but the models)
+        if: steps.ready.outputs.ready == 'true'
+        run: |
+          (cd backend && uv run alembic upgrade head)
+          uv run --project backend lex ingest --chunk-set structural-v1
+      - name: Run the gate
+        if: steps.ready.outputs.ready == 'true'
+        run: uv run --project backend lex-eval gate
 
   secrets:
     name: Secret scan (full history)

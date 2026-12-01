@@ -38,6 +38,10 @@ class RetrievalConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     chunk_set: str = "structural-v1"
+    embedding_model: str | None = None
+    """``None``: the vectors in ``chunks.embedding``, made by the model the corpus was
+    ingested with (``LEX_EMBEDDING_MODEL``). A model name: the vectors ``lex embed`` stored
+    for that model in ``chunk_embeddings``, searched exactly (the embedding sweep)."""
     mode: SearchMode = "hybrid"
     rewrite: bool = True
     """Rewrite the question with the LLM (standalone question, sub-queries, scope)."""

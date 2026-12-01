@@ -1,0 +1,5 @@
+# Experiment (c): no reranking; the fused order goes to the model.
+name: rerank-off
+description: No cross-encoder; otherwise the default config.
+retrieval:
+  rerank: false

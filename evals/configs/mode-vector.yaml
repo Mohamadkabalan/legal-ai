@@ -1,0 +1,7 @@
+# Experiment (b): vector search only (no keyword search).
+name: mode-vector
+description: Vector search only; otherwise the default config.
+reranker_model: bge-reranker-base
+retrieval:
+  mode: vector
+  rerank_timeout_s: 600
